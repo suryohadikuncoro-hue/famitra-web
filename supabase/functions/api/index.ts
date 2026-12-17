@@ -648,11 +648,11 @@ async function action(name, data, s) {
     // Sort/filter inventaris langsung pada batch agar urutan tidak hanya berlaku
     // pada halaman yang sedang terlihat. Mode ini sengaja memakai unit "hasil":
     // barang tanpa batch tidak memiliki baris batch untuk diurutkan.
-    if (!q && (sort !== "nama" || status !== "semua")) {
+    if (!q && (sort !== "nama" || status !== "semua" || data.jenis === "batch")) {
       const statusFilter = status === "tersedia" ? "&stok_real=gt.0" : status === "habis" ? "&stok_real=eq.0" : "";
       const order = sort === "stok_asc" ? "stok_real.asc,expired_date.asc,id_batch.asc" :
         sort === "stok_desc" ? "stok_real.desc,expired_date.asc,id_batch.asc" :
-        sort === "terbaru" ? "id_batch.desc" : "expired_date.asc,id_batch.asc";
+        sort === "terbaru" ? "id_batch.desc" : sort === "nama" ? "kode_obat.asc,expired_date.asc,id_batch.asc" : "expired_date.asc,id_batch.asc";
       const r = await db("stok_batch", `?cabang_id=eq.${cab}${statusFilter}${criticalBatchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)&master_barang.cabang_id=eq.${cab}&order=${order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
       if (!r.ok) throw new Error(await r.text());
       const batches = await r.json();

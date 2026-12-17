@@ -924,6 +924,11 @@ function formBatch(s, produk) {
 /* --------------------------------------------------- Stok Opname --------- */
 var OPNAME_ROWS = [];
 var OPNAME_FILTER = 'belum';
+var OPNAME_DRAFT = {};
+var OPNAME_PAGE = 0;
+var OPNAME_LIMIT = 50;
+var OPNAME_TOTAL = 0;
+var OPNAME_REQ = 0;
 
 VIEWS.opname = {
   title: 'Stok Opname',
@@ -944,24 +949,30 @@ VIEWS.opname = {
         '<div class="op-progress" id="opProgress"></div>' +
         '<div class="op-list-wrap"><table class="op-table" data-tk="off"><thead><tr><th>Obat / kode</th><th>Batch & ED</th><th class="c">Stok sistem</th><th class="c">Stok fisik</th><th class="c">Selisih</th><th>Status</th></tr></thead><tbody id="opBody"></tbody></table></div>' +
         '<div class="op-empty" id="opEmpty" hidden></div>' +
+        '<div class="op-pager" id="opPager"></div>' +
         '<div class="op-actions"><span class="sub" id="opSaveHint">Isi stok fisik pada item yang dihitung.</span><button id="opSimpan" class="btn btn-primary" disabled>Simpan hasil SO</button></div>' +
       '</div>' +
       '<div class="card op-history"><div class="card-head"><h3>Riwayat penyesuaian terakhir</h3><span class="sub">Maksimal 200 catatan terbaru</span></div>' +
         '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Sistem</th><th class="c">Fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Petugas</th></tr></thead><tbody id="opHistory"></tbody></table></div></div>';
 
     document.getElementById('opMuat').onclick = function () { muatOpnameKerja(); };
-    document.getElementById('opCari').oninput = renderOpnameRows;
+    var opCariTimer = null;
+    document.getElementById('opCari').oninput = function () {
+      clearTimeout(opCariTimer); opCariTimer = setTimeout(function () { muatOpnameKerja(0); }, 250);
+    };
     document.getElementById('opFilter').onchange = function () { OPNAME_FILTER = this.value; renderOpnameRows(); };
-    document.getElementById('opSort').onchange = renderOpnameRows;
+    document.getElementById('opSort').onchange = function () { muatOpnameKerja(0); };
     document.getElementById('opSimpan').onclick = simpanHasilOpname;
     muatOpnameKerja();
     muatRiwayatOpname();
   }
 };
 
+function opnameKey(r) { return String(r.Kode_Obat || '') + '|' + String(r.Kode_Batch || ''); }
 function opnameIsCounted(r) { return r._fisik !== undefined && r._fisik !== null && r._fisik !== ''; }
 function opnameIsValid(r) { return opnameIsCounted(r) && Number.isFinite(Number(r._fisik)) && Number.isInteger(Number(r._fisik)) && Number(r._fisik) >= 0; }
 function opnameDiff(r) { return opnameIsValid(r) ? Number(r._fisik) - Number(r.Stok_Real || 0) : null; }
+function opnameDraftRows() { return Object.keys(OPNAME_DRAFT).map(function (k) { return OPNAME_DRAFT[k]; }); }
 function opnameVisibleRows() {
   var q = val('opCari').toLocaleLowerCase();
   var sort = val('opSort') || 'nama';
@@ -988,8 +999,8 @@ function opnameInput(r, i) {
   return '<input class="inp op-qty" type="number" min="0" step="1" inputmode="numeric" value="' + (opnameIsCounted(r) ? esc(r._fisik) : '') + '" placeholder="Isi" data-op-index="' + i + '" aria-label="Stok fisik ' + esc(r.Nama_Obat) + ' batch ' + esc(r.Kode_Batch) + '">';
 }
 function renderOpnameKpi() {
-  var total = OPNAME_ROWS.length, counted = OPNAME_ROWS.filter(opnameIsCounted).length;
-  var diffs = OPNAME_ROWS.map(opnameDiff).filter(function (x) { return x !== null && x !== 0; });
+  var total = OPNAME_TOTAL, drafts = opnameDraftRows(), counted = drafts.length;
+  var diffs = drafts.map(opnameDiff).filter(function (x) { return x !== null && x !== 0; });
   var kurang = diffs.filter(function (x) { return x < 0; }).reduce(function (a, x) { return a + Math.abs(x); }, 0);
   var lebih = diffs.filter(function (x) { return x > 0; }).reduce(function (a, x) { return a + x; }, 0);
   var persen = total ? Math.round(counted / total * 100) : 0;
@@ -1009,8 +1020,8 @@ function renderOpnameRows() {
   var body = document.getElementById('opBody'), empty = document.getElementById('opEmpty');
   if (!body) return;
   var rows = opnameVisibleRows();
-  document.getElementById('opProgress').innerHTML = '<strong>' + angka(rows.length) + '</strong> item ditampilkan' + (OPNAME_FILTER === 'belum' ? ' untuk dihitung' : '') + '<span class="sub">Data berasal dari stok batch aktif cabang ini.</span>';
-  if (!rows.length) { body.innerHTML = ''; empty.hidden = false; empty.textContent = OPNAME_ROWS.length ? 'Tidak ada item yang cocok dengan filter ini.' : 'Belum ada batch yang dapat dihitung.'; return; }
+  document.getElementById('opProgress').innerHTML = '<strong>' + angka(rows.length) + '</strong> item di halaman ini' + (OPNAME_FILTER === 'belum' ? ' untuk dihitung' : '') + '<span class="sub">Total ' + angka(OPNAME_TOTAL) + ' batch aktif.</span>';
+  if (!rows.length) { body.innerHTML = ''; empty.hidden = false; empty.textContent = OPNAME_TOTAL ? 'Tidak ada item yang cocok dengan filter ini di halaman ini.' : 'Belum ada batch yang dapat dihitung.'; gambarPagerOpname(); return; }
   empty.hidden = true;
   body.innerHTML = rows.map(function (r) {
     var idx = OPNAME_ROWS.indexOf(r), d = opnameDiff(r);
@@ -1024,8 +1035,8 @@ function renderOpnameRows() {
   body.querySelectorAll('.op-qty').forEach(function (input) {
     input.oninput = function () {
       var r = OPNAME_ROWS[Number(this.dataset.opIndex)], raw = this.value;
-      if (raw === '') delete r._fisik;
-      else r._fisik = raw;
+      if (raw === '') { delete r._fisik; delete OPNAME_DRAFT[opnameKey(r)]; }
+      else { r._fisik = raw; OPNAME_DRAFT[opnameKey(r)] = Object.assign({}, r); }
       renderOpnameKpi();
       var row = this.closest('tr'), d = opnameDiff(r), cell = row.querySelector('.op-diff');
       cell.textContent = d === null ? '—' : (d > 0 ? '+' : '') + angka(d);
@@ -1033,24 +1044,42 @@ function renderOpnameRows() {
       row.querySelector('[data-label="Status"]').innerHTML = opnameBadge(r);
     };
   });
+  gambarPagerOpname();
 }
-function muatOpnameKerja() {
+function gambarPagerOpname() {
+  var el = document.getElementById('opPager'); if (!el) return;
+  var total = Number(OPNAME_TOTAL) || 0, halaman = Math.floor(OPNAME_PAGE / OPNAME_LIMIT) + 1, jumlah = Math.max(1, Math.ceil(total / OPNAME_LIMIT));
+  if (!total) { el.innerHTML = ''; return; }
+  var awal = OPNAME_PAGE + 1, akhir = Math.min(OPNAME_PAGE + OPNAME_ROWS.length, total);
+  el.innerHTML = '<span class="sub">' + angka(awal) + '–' + angka(akhir) + ' dari ' + angka(total) + ' batch</span><span class="pager-tombol"><button class="btn btn-sm" data-op-page="' + Math.max(0, OPNAME_PAGE - OPNAME_LIMIT) + '"' + (OPNAME_PAGE === 0 ? ' disabled' : '') + '>‹ Sebelumnya</button><span class="sub">Halaman ' + angka(halaman) + ' dari ' + angka(jumlah) + '</span><button class="btn btn-sm" data-op-page="' + (OPNAME_PAGE + OPNAME_LIMIT) + '"' + (OPNAME_PAGE + OPNAME_ROWS.length >= total ? ' disabled' : '') + '>Berikutnya ›</button></span>';
+  el.onclick = function (e) { var b = e.target.closest('[data-op-page]'); if (b && !b.disabled) muatOpnameKerja(Number(b.dataset.opPage)); };
+}
+function muatOpnameKerja(offset) {
   var body = document.getElementById('opBody');
   if (!body) return;
   body.innerHTML = '<tr><td colspan="6" class="empty">Memuat daftar batch…</td></tr>';
+  var req = ++OPNAME_REQ;
+  OPNAME_PAGE = Math.max(0, Number(offset) || 0);
   OPNAME_ROWS = [];
-  function ambil(offset) {
-    return api('stok.list', { q: '', jenis: 'barang', kritis: false, status: 'semua', sort: 'expired_asc', limit: 200, offset: offset }).then(function (res) {
-      (res.rows || []).forEach(function (r) { if (!r.Belum_Ada_Batch && r.Kode_Batch) OPNAME_ROWS.push(r); });
-      if (res.has_more) return ambil(Number(res.next_offset || offset + 200));
+  var sort = val('opSort') || 'nama', apiSort = sort === 'expired' ? 'expired_asc' : 'nama';
+  if (sort === 'selisih') apiSort = 'expired_asc';
+  api('stok.list', { q: val('opCari'), jenis: 'batch', kritis: false, status: 'semua', sort: apiSort, limit: OPNAME_LIMIT, offset: OPNAME_PAGE }).then(function (res) {
+    if (req !== OPNAME_REQ) return;
+    OPNAME_TOTAL = Number(res.total) || 0;
+    (res.rows || []).forEach(function (r) {
+      if (!r.Belum_Ada_Batch && r.Kode_Batch) {
+        var d = OPNAME_DRAFT[opnameKey(r)]; if (d) r._fisik = d._fisik;
+        OPNAME_ROWS.push(r);
+      }
     });
-  }
-  ambil(0).then(function () { renderOpnameRows(); }).catch(function (e) { body.innerHTML = '<tr><td colspan="6" class="empty">' + esc(e.message) + '</td></tr>'; });
+    renderOpnameRows();
+  }).catch(function (e) { if (req === OPNAME_REQ) body.innerHTML = '<tr><td colspan="6" class="empty">' + esc(e.message) + '</td></tr>'; });
 }
 function simpanHasilOpname() {
-  var invalid = OPNAME_ROWS.filter(function (r) { return opnameIsCounted(r) && !opnameIsValid(r); });
+  var drafts = opnameDraftRows();
+  var invalid = drafts.filter(function (r) { return opnameIsCounted(r) && !opnameIsValid(r); });
   if (invalid.length) { toast('Stok fisik harus berupa bilangan bulat nol atau lebih.', true); return; }
-  var changed = OPNAME_ROWS.filter(function (r) { var d = opnameDiff(r); return d !== null && d !== 0; });
+  var changed = drafts.filter(function (r) { var d = opnameDiff(r); return d !== null && d !== 0; });
   if (!changed.length) { toast('Belum ada selisih yang perlu disimpan.', true); return; }
   var ringkas = changed.slice(0, 8).map(function (r) { var d = opnameDiff(r); return esc(r.Nama_Obat) + ' · ' + esc(r.Kode_Batch) + ' (' + (d > 0 ? '+' : '') + d + ')'; }).join('<br>');
   modalBuka('Tinjau selisih SO', '<p class="op-review-lead">' + angka(changed.length) + ' item akan menyesuaikan stok. Periksa daftar berikut sebelum menyimpan:</p><div class="op-review-list">' + ringkas + (changed.length > 8 ? '<br><span class="sub">dan ' + angka(changed.length - 8) + ' item lainnya…</span>' : '') + '</div><label class="field"><span>Alasan selisih untuk semua item</span><input id="opAlasan" class="inp" placeholder="Contoh: SO Desember 2026"></label><p class="sub">Alasan ini diterapkan ke item yang belum memiliki alasan khusus.</p>', [
@@ -1058,7 +1087,7 @@ function simpanHasilOpname() {
     { label: 'Simpan hasil SO', kelas: 'btn-primary', aksi: function () {
       var alasan = val('opAlasan'); if (!alasan) { toast('Alasan selisih wajib diisi.', true); document.getElementById('opAlasan').focus(); return; }
       this.disabled = true; this.textContent = 'Menyimpan…'; var selesai = 0;
-      changed.reduce(function (p, r) { return p.then(function () { return api('opname.simpan', { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Keterangan: r._alasan || alasan }).then(function () { selesai++; }); }); }, Promise.resolve()).then(function () {
+      changed.reduce(function (p, r) { return p.then(function () { return api('opname.simpan', { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Keterangan: r._alasan || alasan }).then(function () { delete OPNAME_DRAFT[opnameKey(r)]; selesai++; }); }); }, Promise.resolve()).then(function () {
         modalTutup(); toast('SO tersimpan (' + selesai + ' item).'); muatOpnameKerja(); muatRiwayatOpname();
       }).catch(function (e) { toast('Gagal setelah ' + selesai + ' item: ' + e.message, true); });
     } }
