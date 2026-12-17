@@ -201,8 +201,8 @@ async function login(username, password, roleDipilih) {
   return { ok: true, data: { token, user } };
 }
 var menus = {
-  Owner: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "marketing", label: "Marketing" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stokopname" }, { id: "laporan", label: "Laporan Laba Rugi" }, { id: "retur", label: "Retur" }, { id: "user", label: "Manajemen User" }],
-  Apoteker: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "opname", label: "Stokopname" }, { id: "retur", label: "Retur" }],
+  Owner: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "marketing", label: "Marketing" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "laporan", label: "Laporan Laba Rugi" }, { id: "retur", label: "Retur" }, { id: "user", label: "Manajemen User" }],
+  Apoteker: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "opname", label: "Stok Opname" }, { id: "retur", label: "Retur" }],
   Kasir: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "biaya", label: "Biaya Operasional" }, { id: "retur", label: "Retur" }]
 };
 function menuSaya(s) {
@@ -1397,14 +1397,25 @@ async function action(name, data, s) {
     return (await r.json()).map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Sistem: x.stok_sistem, Stok_Fisik: x.stok_fisik, Selisih: x.selisih, Keterangan: x.keterangan, Petugas: x.petugas }));
   }
   if (name === "opname.simpan") {
-    const b = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}&kode_batch=eq.${encodeURIComponent(data.Kode_Batch)}&select=stok_real`);
-    if (!b) throw new Error("Batch stok tidak ditemukan.");
-    const fisik = Number(data.Stok_Fisik || 0), sistem = Number(b.stok_real || 0), id = `OP-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`;
-    const r = await db("stok_opname", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ id, tanggal: today(), cabang_id: cabangSesi(s), kode_obat: data.Kode_Obat, kode_batch: data.Kode_Batch, stok_sistem: sistem, stok_fisik: fisik, selisih: fisik - sistem, keterangan: data.Keterangan || "", petugas: s.username }) });
+    const cabang = cabangSesi(s);
+    const kodeObat = String(data.Kode_Obat || "").trim().toUpperCase();
+    const kodeBatch = String(data.Kode_Batch || "").trim();
+    const rawFisik = data.Stok_Fisik;
+    const fisik = Number(rawFisik);
+    if (!kodeObat || !kodeBatch) throw new Error("Kode obat dan kode batch wajib diisi.");
+    if (rawFisik === null || rawFisik === undefined || rawFisik === "" || !Number.isFinite(fisik) || !Number.isInteger(fisik) || fisik < 0) {
+      throw new Error("Stok fisik harus berupa bilangan bulat nol atau lebih.");
+    }
+    const b = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}&select=stok_real`);
+    if (!b) throw new Error("Batch stok tidak ditemukan pada cabang aktif.");
+    const sistem = Number(b.stok_real || 0), selisih = fisik - sistem, keterangan = String(data.Keterangan || "").trim();
+    if (selisih !== 0 && !keterangan) throw new Error("Alasan wajib diisi bila ada selisih stok.");
+    const id = `OP-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`;
+    const r = await db("stok_opname", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ id, tanggal: today(), cabang_id: cabang, kode_obat: kodeObat, kode_batch: kodeBatch, stok_sistem: sistem, stok_fisik: fisik, selisih, keterangan, petugas: s.username }) });
     if (!r.ok) throw new Error(await r.text());
-    const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}&kode_batch=eq.${encodeURIComponent(data.Kode_Batch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }) });
+    const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }) });
     if (!u.ok) throw new Error(await u.text());
-    return { ID: id, Selisih: fisik - sistem };
+    return { ID: id, Selisih: selisih };
   }
   if (name === "user.list") {
     const r = await db("app_users", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&select=username,nama,role,aktif,cabang_id,created_at&order=nama.asc&limit=200`);
