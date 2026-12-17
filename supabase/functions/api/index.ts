@@ -58,6 +58,16 @@ var polaCari = (nilai) => {
   const enc = encodeURIComponent(quoted).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `%22%25${enc}%25%22`;
 };
+// Search mode batch must match the batch code OR its parent product code/name.
+// An empty aliased embed lets PostgREST express this cross-resource OR while
+// keeping filtering, exact count, ordering, and pagination in the database.
+function filterBatchCari(q, pattern, cab) {
+  if (!q) return { select: "", filter: "" };
+  return {
+    select: ",master_search:master_barang()",
+    filter: `&master_search.cabang_id=eq.${cab}&master_search.or=(kode_obat.ilike.${pattern},nama_obat.ilike.${pattern})&or=(kode_batch.ilike.${pattern},master_search.not.is.null)`
+  };
+}
 // Daftar nilai untuk in.(...) juga memakai koma sebagai pemisah, jadi setiap
 // nilai wajib dibungkus tanda kutip ganda. Tanpa itu kode seperti "MOL-0,75"
 // terpecah menjadi dua kode yang tidak ada: barang dianggap tidak ditemukan dan
@@ -579,11 +589,8 @@ async function action(name, data, s) {
     });
     const criticalMasterFilter = kritis ? `&stok_batch.stok_real=gt.0&stok_batch.expired_date=lte.${cutoffDate}` : "";
     const criticalBatchFilter = kritis ? `&stok_real=gt.0&expired_date=lte.${cutoffDate}` : "";
-    // Escape ILIKE metacharacters in user text, then quote the whole operand.
-    const qLike = q.replace(/[\\%_*]/g, "\\$&");
-    const quotedQ = qLike.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const encQ = encodeURIComponent(quotedQ).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-    const pattern = `%22%25${encQ}%25%22`;
+    const pattern = polaCari(q);
+    const batchSearch = q && data.jenis === "batch" ? filterBatchCari(q, pattern, cab) : { select: "", filter: "" };
 
     // Pemanggil Master Barang hanya perlu seluruh batch untuk satu SKU persis;
     // jangan memindai inventaris seluruh cabang untuk membuka koreksi stok.
@@ -617,9 +624,9 @@ async function action(name, data, s) {
       } else {
         const statusFilter = status === "tersedia" ? "&stok_real=gt.0" : status === "habis" ? "&stok_real=eq.0" : "";
         const searchFilter = !q ? "" : data.jenis === "batch"
-          ? `&kode_batch=ilike.${pattern}`
+          ? batchSearch.filter
           : `&master_barang.or=(kode_obat.ilike.${pattern},nama_obat.ilike.${pattern})`;
-        const query = `?cabang_id=eq.${cab}${statusFilter}${criticalBatchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)&master_barang.cabang_id=eq.${cab}${searchFilter}&order=kode_obat.asc,expired_date.asc,id_batch.asc`;
+        const query = `?cabang_id=eq.${cab}${statusFilter}${criticalBatchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)${batchSearch.select}&master_barang.cabang_id=eq.${cab}${searchFilter}&order=kode_obat.asc,expired_date.asc,id_batch.asc`;
         const batches = await semua("stok_batch", query);
         rows = batches.map((b) => rowBatch(b.master_barang || {}, b));
       }
@@ -673,12 +680,12 @@ async function action(name, data, s) {
     if (q && (sort !== "nama" || status !== "semua")) {
       const statusFilter = status === "tersedia" ? "&stok_real=gt.0" : status === "habis" ? "&stok_real=eq.0" : "";
       const searchFilter = data.jenis === "batch"
-        ? `&kode_batch=ilike.${pattern}`
+        ? batchSearch.filter
         : `&master_barang.or=(kode_obat.ilike.${pattern},nama_obat.ilike.${pattern})`;
       const order = sort === "stok_asc" ? "stok_real.asc,expired_date.asc,id_batch.asc" :
         sort === "stok_desc" ? "stok_real.desc,expired_date.asc,id_batch.asc" :
         sort === "terbaru" ? "id_batch.desc" : "expired_date.asc,id_batch.asc";
-      const r = await db("stok_batch", `?cabang_id=eq.${cab}${statusFilter}${criticalBatchFilter}${searchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)&master_barang.cabang_id=eq.${cab}&order=${order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
+      const r = await db("stok_batch", `?cabang_id=eq.${cab}${statusFilter}${criticalBatchFilter}${searchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)${batchSearch.select}&master_barang.cabang_id=eq.${cab}&order=${order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
       if (!r.ok) throw new Error(await r.text());
       const batches = await r.json();
       const rows = batches.map((b) => rowBatch(b.master_barang || {}, b));
@@ -703,7 +710,7 @@ async function action(name, data, s) {
       const rows = masters.flatMap(fromMaster);
       return pageInfo(rows, totalFrom(r), masters.length, "barang");
     }
-    const r = await db("stok_batch", `?cabang_id=eq.${cab}&kode_batch=ilike.${pattern}${criticalBatchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)&master_barang.cabang_id=eq.${cab}&order=kode_obat.asc,expired_date.asc,id_batch.asc&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
+    const r = await db("stok_batch", `?cabang_id=eq.${cab}${batchSearch.filter}${criticalBatchFilter}&select=${batchFields},master_barang!inner(nama_obat,aktif,harga_jual_umum,harga_khusus,harga_jual_mutasi)${batchSearch.select}&master_barang.cabang_id=eq.${cab}&order=kode_obat.asc,expired_date.asc,id_batch.asc&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
     if (!r.ok) throw new Error(await r.text());
     const batches = await r.json();
     const rows = batches.map((b) => rowBatch(b.master_barang || {}, b));
