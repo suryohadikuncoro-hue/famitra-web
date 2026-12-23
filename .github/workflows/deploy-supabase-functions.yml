@@ -49,24 +49,29 @@ jobs:
       - name: Deploy api
         run: |
           supabase functions deploy api \
-            --project-ref "$PROJECT_ID"
+            --project-ref "$PROJECT_ID" \
+            --yes
 
       - name: Deploy promo
         run: |
           supabase functions deploy promo \
-            --project-ref "$PROJECT_ID"
+            --project-ref "$PROJECT_ID" \
+            --yes
 
       - name: Deploy marketing
         run: |
           supabase functions deploy marketing \
-            --project-ref "$PROJECT_ID"
+            --project-ref "$PROJECT_ID" \
+            --yes
 
       - name: Deploy lottery
         run: |
           supabase functions deploy lottery \
-            --project-ref "$PROJECT_ID"
+            --project-ref "$PROJECT_ID" \
+            --yes
 
       - name: Deploy hutang
         run: |
           supabase functions deploy hutang \
-            --project-ref "$PROJECT_ID"
+            --project-ref "$PROJECT_ID" \
+            --yes
