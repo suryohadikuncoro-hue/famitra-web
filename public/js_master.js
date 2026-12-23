@@ -44,18 +44,23 @@ function muatBarang(hal) {
       muatBarang(res.jumlah_halaman); return;
     }
     var rows = res.rows;
+    // Tombol Ubah stok hanya untuk Owner; role lain hanya melihat angka stok.
+    var bolehStok = bolehEditStok();
     gambarPagerBarang(res);
     var kartu = document.getElementById('bgKartu');
     if (kartu) {
       kartu.innerHTML = rows.length ? rows.map(function (b) {
         var habis = b.stok <= 0, menipis = !habis && b.stok <= b.Stok_Min;
         var tint = b.Aktif === 'TIDAK' ? 'mati' : (habis ? 'bad' : (menipis ? 'warn' : 'ok'));
+        var kelasStok = habis ? 'chip-bad' : (menipis ? 'chip-warn' : 'chip-ok');
+        var teksStok = (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + (bolehStok ? ' ✎' : '');
+        var chipStok = bolehStok
+          ? '<button type="button" class="chip ' + kelasStok + '" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">' + teksStok + '</button>'
+          : '<span class="chip ' + kelasStok + '">' + teksStok + '</span>';
         return '<div class="m-kartu' + (b.Aktif === 'TIDAK' ? ' nonaktif' : '') + '" role="button" tabindex="0" data-edit=\'' + esc(JSON.stringify(b)) + '\'>' +
           '<span class="m-av ' + tint + '">' + esc(String(b.Nama_Obat || '?').charAt(0).toUpperCase()) + '</span>' +
           '<div class="m-nm"><b>' + esc(b.Nama_Obat) + '</b><small>' + esc(b.Kode_Obat) + (b.Kategori ? ' · ' + esc(b.Kategori) : '') + '</small></div>' +
-          '<div class="m-rt"><b>' + rupiah(b.Harga_Jual_Umum) + '</b>' +
-            '<button type="button" class="chip ' + (habis ? 'chip-bad' : (menipis ? 'chip-warn' : 'chip-ok')) + '" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">' +
-            (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + ' ✎</button></div></div>';
+          '<div class="m-rt"><b>' + rupiah(b.Harga_Jual_Umum) + '</b>' + chipStok + '</div></div>';
       }).join('') : '<div class="empty">Belum ada barang.</div>';
       kartu.onclick = function (e) {
         var st = e.target.closest('[data-stok]');
@@ -72,8 +77,8 @@ function muatBarang(hal) {
         '<td><strong>' + esc(b.Nama_Obat) + '</strong>' +
           (b.Barcode ? '<div class="cart-line-meta">' + esc(b.Barcode) + '</div>' : '') + '</td>' +
         '<td>' + esc(b.Kategori) + '</td>' +
-        '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span> ' +
-          '<button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button></td>' +
+        '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span>' +
+          (bolehStok ? ' <button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button>' : '') + '</td>' +
         '<td class="r num">' + (b.Harga_Modal == null ? '—' : rupiah(b.Harga_Modal)) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Jual_Umum) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Khusus) + '</td>' +
@@ -309,10 +314,18 @@ function ubahModeMarkupBarang(manual) {
   hitungMarkupBarang(manual, null);
 }
 
-/* Ubah stok langsung dari Master Barang. Perubahan disimpan lewat stokopname
-   (opname.simpan), bukan menimpa batch diam-diam, supaya setiap koreksi tercatat
+/* Edit stok langsung (Ubah stok di Master Barang dan Tambah/Ubah batch di
+   Stok & Batch) khusus Owner. Frontend hanya menyembunyikan tombolnya; batas
+   sebenarnya ada di PERM Edge Function (stok.ubah, stok.simpanBatch). */
+function bolehEditStok() {
+  return typeof SESSION !== 'undefined' && !!(SESSION && SESSION.user && SESSION.user.role === 'Owner');
+}
+
+/* Ubah stok langsung dari Master Barang. Perubahan disimpan lewat stok.ubah
+   (khusus Owner), bukan menimpa batch diam-diam, supaya setiap koreksi tercatat
    di riwayat Stokopname: stok sistem, stok fisik, selisih, alasan, petugas. */
 function formStokBarang(info) {
+  if (!bolehEditStok()) { toast('Hanya Owner yang boleh mengubah stok.', true); return; }
   var kode = String(info.k || '');
   var nama = info.n || kode;
   modalBuka('Ubah stok ' + nama, '<p class="kpi-sub">Memuat…</p>', [{ label: 'Tutup', aksi: modalTutup }]);
@@ -380,7 +393,7 @@ function simpanStokBarang(kode, tombol) {
   var selesai = 0;
   ubah.reduce(function (p, u) {
     return p.then(function () {
-      return api('opname.simpan', {
+      return api('stok.ubah', {
         Kode_Obat: kode, Kode_Batch: u.batch, Stok_Fisik: u.fisik,
         Keterangan: 'Ubah stok dari Master Barang: ' + alasan
       }).then(function () { selesai++; });
@@ -640,7 +653,7 @@ VIEWS.stok = {
               '<span class="st-filter-ambang-control"><input id="stTinjauAmbang' + tipe.kunci + '" class="st-filter-ambang" type="number" min="0" step="1" inputmode="decimal" value="' + ambangBawaan[tipe.kunci] + '" aria-label="Ambang margin ' + tipe.label + '"><span>%</span></span></label>';
           }).join('') +
         '</span>' +
-        '<button id="stTambah" class="btn btn-primary">Tambah batch</button></div>' +
+        (bolehEditStok() ? '<button id="stTambah" class="btn btn-primary">Tambah batch</button>' : '') + '</div>' +
       '<p id="stHint" class="kpi-sub st-filter-hint" style="margin-top:0">Semua barang master cabang ini ditampilkan; barang tanpa batch memiliki stok 0.</p>' +
       '<div class="st-legend" aria-label="Keterangan margin"><span><i class="st-dot st-dot-ok"></i>Margin tersedia</span><span><i class="st-dot st-dot-bad"></i>Margin negatif</span><span><i class="st-dot st-dot-muted"></i>Belum tersedia</span></div>' +
       '<div class="table-wrap"><table data-tk="1" data-stok-table="1"><thead><tr>' +
@@ -648,7 +661,8 @@ VIEWS.stok = {
         '<th class="c">Stok</th><th class="r" title="Biaya modal efektif untuk batch ini setelah PPN dan diskon">Modal efektif batch</th><th class="r" title="(Harga jual SKU − modal batch) ÷ harga jual SKU">Margin batch</th><th></th>' +
       '</tr></thead><tbody id="stBody"></tbody></table></div><div id="stPager" class="pager"></div></div>';
 
-    document.getElementById('stTambah').onclick = function () { formBatch(null); };
+    var tombolTambah = document.getElementById('stTambah');
+    if (tombolTambah) tombolTambah.onclick = function () { formBatch(null); };
     document.getElementById('stKritis').onchange = function () { muatStok(0); };
     document.getElementById('stKosong').onchange = function () { muatStok(0); };
     document.getElementById('stTinjau').onchange = function () { muatStok(0); };
@@ -730,9 +744,9 @@ function muatStok(offset) {
           '<td data-label="Stok" class="c num">' + angka(s.Stok_Real || 0) + '</td>' +
           '<td data-label="Modal efektif" class="r num">' + (belumAdaBatch || s.Harga_Modal_Batch == null ? '—' : rupiah(s.Harga_Modal_Batch)) + '</td>' +
           '<td data-label="Margin batch" class="r num">' + marginStokCell(s) + tinjauStokBadge(s, tinjauAktif, ambangTinjau) + '</td>' +
-          '<td class="c tk-aksi">' + (belumAdaBatch
+          '<td class="c tk-aksi">' + (!bolehEditStok() ? '' : (belumAdaBatch
             ? '<button class="btn btn-sm btn-primary" data-produk-index="' + posisi + '">Tambah batch</button>'
-            : '<button class="btn btn-sm" data-batch=\'' + esc(JSON.stringify(s)) + '\'>Ubah</button>') + '</td>' +
+            : '<button class="btn btn-sm" data-batch=\'' + esc(JSON.stringify(s)) + '\'>Ubah</button>')) + '</td>' +
         '</tr>';
       }).join('');
       tb.onclick = function (e) {
@@ -871,6 +885,7 @@ function gambarPagerStok(res, tersembunyi, semuaTersembunyi, tersembunyiTinjau, 
 }
 
 function formBatch(s, produk) {
+  if (!bolehEditStok()) { toast('Hanya Owner yang boleh menambah atau mengubah batch stok.', true); return; }
   var edit = !!s;
   s = s || {};
   produk = produk || {};
