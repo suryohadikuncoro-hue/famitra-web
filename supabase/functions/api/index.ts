@@ -89,8 +89,9 @@ var PERM = {
   "barang.hapusPermanen": ["Owner", "Apoteker"],
   "stok.list": ["Owner", "Apoteker"],
   "stok.simpanBatch": ["Owner", "Apoteker"],
-  "opname.list": ["Owner", "Apoteker"],
-  "opname.simpan": ["Owner", "Apoteker"],
+  "opname.kandidat": ["Owner", "Apoteker", "Kasir"],
+  "opname.list": ["Owner", "Apoteker", "Kasir"],
+  "opname.simpan": ["Owner", "Apoteker", "Kasir"],
   "crm.list": ["Owner", "Apoteker"],
   "crm.simpan": ["Owner", "Apoteker"],
   "refill.list": ["Owner", "Apoteker"],
@@ -213,7 +214,7 @@ async function login(username, password, roleDipilih) {
 var menus = {
   Owner: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "marketing", label: "Marketing" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "laporan", label: "Laporan Laba Rugi" }, { id: "retur", label: "Retur" }, { id: "user", label: "Manajemen User" }],
   Apoteker: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "opname", label: "Stok Opname" }, { id: "retur", label: "Retur" }],
-  Kasir: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "biaya", label: "Biaya Operasional" }, { id: "retur", label: "Retur" }]
+  Kasir: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "retur", label: "Retur" }]
 };
 function menuSaya(s) {
   const menu = (menus[s.role] || []).slice();
@@ -1398,10 +1399,35 @@ async function action(name, data, s) {
     const x = await r.json();
     return Array.isArray(x) ? x[0] : x;
   }
+  if (name === "opname.kandidat") {
+    // Daftar batch untuk hitung fisik SO. SO bersifat buta untuk SEMUA role:
+    // stok sistem, harga modal, dan harga jual sengaja tidak pernah dikirim
+    // ke klien supaya hasil hitung tidak bisa disamakan dengan angka sistem.
+    const cabang = cabangSesi(s), cab = encodeURIComponent(cabang);
+    const q = String(data.q || "").trim().toLocaleLowerCase();
+    const nLimit = Math.floor(Number(data.limit)), limit = Number.isFinite(nLimit) ? Math.max(1, Math.min(200, nLimit)) : 50;
+    const nOffset = Math.floor(Number(data.offset)), offset = Number.isFinite(nOffset) ? Math.max(0, Math.min(1000000, nOffset)) : 0;
+    const order = data.sort === "expired_asc" ? "expired_date.asc,id_batch.asc" : "kode_obat.asc,expired_date.asc,id_batch.asc";
+    const batchSearch = q ? filterBatchCari(q, polaCari(q), cab) : { select: "", filter: "" };
+    const r = await db("stok_batch", `?cabang_id=eq.${cab}${batchSearch.filter}&select=id_batch,kode_obat,kode_batch,expired_date,master_barang!inner(nama_obat)${batchSearch.select}&master_barang.cabang_id=eq.${cab}&order=${order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
+    if (!r.ok) throw new Error(await r.text());
+    const batches = await r.json();
+    const rows = batches.map((b) => ({
+      ID_Batch: b.id_batch,
+      Kode_Obat: b.kode_obat,
+      Nama_Obat: b.master_barang ? b.master_barang.nama_obat : "",
+      Kode_Batch: b.kode_batch,
+      Expired_Date: b.expired_date,
+      Belum_Ada_Batch: false
+    }));
+    const total = Number(String(r.headers.get("content-range") || "").split("/")[1]) || rows.length;
+    return { rows, total, limit, offset, has_more: offset + rows.length < total };
+  }
   if (name === "opname.list") {
     const r = await db("stok_opname", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&select=*&order=tanggal.desc&limit=200`);
     if (!r.ok) throw new Error(await r.text());
-    return (await r.json()).map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Sistem: x.stok_sistem, Stok_Fisik: x.stok_fisik, Selisih: x.selisih, Keterangan: x.keterangan, Petugas: x.petugas }));
+    // Stok sistem & selisih tidak dikirim ke role mana pun selama SO buta.
+    return (await r.json()).map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas }));
   }
   if (name === "opname.simpan") {
     const cabang = cabangSesi(s);
@@ -1422,7 +1448,9 @@ async function action(name, data, s) {
     if (!r.ok) throw new Error(await r.text());
     const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }) });
     if (!u.ok) throw new Error(await u.text());
-    return { ID: id, Selisih: selisih };
+    // Selisih hanya dihitung & dicatat di server; klien tidak menerimanya
+    // supaya stok sistem tidak bisa ditebak balik dari hasil simpan.
+    return { ID: id };
   }
   if (name === "user.list") {
     const r = await db("app_users", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&select=username,nama,role,aktif,cabang_id,created_at&order=nama.asc&limit=200`);
