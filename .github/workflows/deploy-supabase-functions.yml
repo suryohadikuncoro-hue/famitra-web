@@ -34,7 +34,9 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pin versi: `latest` memanggil GitHub API tanpa token dan gagal saat
+          # kena rate limit ("Failed to resolve latest Supabase CLI release").
+          version: 3.8.0
 
       - name: Verify CLI and source
         run: |
