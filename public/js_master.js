@@ -924,7 +924,10 @@ function formBatch(s, produk) {
     '</div>' +
     (kodeBatchKosong ? '<p class="kpi-sub" style="margin:0 0 12px">Kode batch pada data ini kosong. Isi kode batch yang benar untuk memperbaiki data.</p>' : '') +
     '<label class="field"><span>Modal efektif batch ini</span><input id="fsModal" class="inp num" type="number" value="' +
-      (s.Harga_Modal_Batch == null ? '' : s.Harga_Modal_Batch) + '"></label>',
+      (s.Harga_Modal_Batch == null ? '' : s.Harga_Modal_Batch) + '"></label>' +
+    // Alasan wajib bila angka stok berubah; ikut tercatat di Log Aktivitas.
+    '<label class="field"><span>Alasan perubahan stok</span><input id="fsAlasan" class="inp" placeholder="cth: hitung ulang rak, tambah stok awal, koreksi salah input">' +
+      '<span class="kpi-sub" style="margin:4px 0 0">Wajib diisi bila stok berubah; boleh kosong bila hanya modal/kedaluwarsa yang diubah.</span></label>',
     [
       { label: 'Batal', aksi: modalTutup },
       { label: 'Simpan batch', kelas: 'btn-primary', aksi: function () {
@@ -933,8 +936,10 @@ function formBatch(s, produk) {
           var expired = val('fsExp');
           var stok = numVal('fsStok');
           var modal = numVal('fsModal');
+          var alasan = val('fsAlasan').trim();
           if (!kodeObat || !kodeBatch || !expired) { toast('Kode obat, kode batch, dan tanggal kedaluwarsa wajib diisi.', true); return; }
           if (stok < 0 || modal < 0) { toast('Stok dan harga modal tidak boleh negatif.', true); return; }
+          if (stok !== Number(s.Stok_Real || 0) && !alasan) { toast('Alasan perubahan stok wajib diisi.', true); return; }
           if (edit) {
             var kodeObatLama = String(s.Kode_Obat || '').toUpperCase();
             var kodeBatchLama = String(s.Kode_Batch || '').trim();
@@ -947,7 +952,7 @@ function formBatch(s, produk) {
           }
           api('stok.simpanBatch', {
             ID_Batch: s.ID_Batch || '', Kode_Obat: kodeObat, Kode_Batch: kodeBatch, Expired_Date: expired,
-            Stok_Real: stok, Harga_Modal_Batch: modal
+            Stok_Real: stok, Harga_Modal_Batch: modal, Keterangan: alasan
           }).then(function () {
             modalTutup(); toast('Batch tersimpan.'); muatStok();
           }).catch(function (e) { toast(e.message, true); });
@@ -1247,6 +1252,150 @@ function muatRiwayatOpname() {
     }).join('') : tabelKosong('Belum ada riwayat hitung fisik.', 7);
   }).catch(function (e) { tb.innerHTML = '<tr><td colspan="7" class="empty">' + esc(e.message) + '</td></tr>'; });
 }
+
+/* --------------------------------------------------- Log Aktivitas ------
+   Riwayat perubahan stok & master barang dari tabel public.log_audit (diisi
+   trigger database, lihat migrasi 20261224020000_log_audit_stok.sql). Hanya
+   Owner; selalu dibatasi ke cabang sesi oleh log.list. */
+var LOG_LIMIT = 50;
+var LOG_STATE = { offset: 0, total: 0, rows: [] };
+
+var LOG_LABEL_KOLOM = {
+  stok_real: 'Stok', kode_batch: 'Kode batch', kode_obat: 'Kode obat', expired_date: 'Kedaluwarsa', harga_modal_batch: 'Modal batch',
+  nama_obat: 'Nama barang', kategori: 'Kategori', golongan: 'Golongan', satuan: 'Satuan', barcode: 'Barcode', stok_min: 'Stok minimum',
+  harga_modal: 'Harga modal', harga_jual_umum: 'Harga jual umum', harga_khusus: 'Harga khusus', harga_jual_mutasi: 'Harga mutasi',
+  ppn: 'PPN', aktif: 'Status aktif'
+};
+var LOG_KOLOM_RUPIAH = { harga_modal_batch: 1, harga_modal: 1, harga_jual_umum: 1, harga_khusus: 1, harga_jual_mutasi: 1 };
+var LOG_LABEL_SUMBER = {
+  FORM_BATCH: 'Form batch', STOK_OPNAME: 'Stok Opname', PERSETUJUAN_SO: 'Persetujuan SO', PENJUALAN: 'Penjualan',
+  PEMBELIAN: 'Pembelian', EDIT_FAKTUR: 'Edit faktur', BATAL_FAKTUR: 'Batal faktur', RETUR_JUAL: 'Retur jual',
+  RETUR_BELI: 'Retur beli', MARKUP_HARGA: 'Markup harga', MASTER_BARANG: 'Master barang', HAPUS_PERMANEN: 'Hapus permanen',
+  LANGSUNG_DB: 'Langsung DB'
+};
+
+/** Tanggal WIB (YYYY-MM-DD) hari ini dikurangi `mundurHari`. WIB tetap UTC+7. */
+function logTanggalWib(mundurHari) {
+  return new Date(Date.now() + 7 * 3600000 - (mundurHari || 0) * 86400000).toISOString().slice(0, 10);
+}
+
+function logWaktu(iso) {
+  if (!iso) return '—';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  try {
+    return new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+  } catch (e) { return d.toLocaleString(); }
+}
+
+function logNilaiTeks(kolom, nilai) {
+  if (nilai === null || nilai === undefined) return '—';
+  if (LOG_KOLOM_RUPIAH[kolom]) return rupiah(nilai);
+  if (kolom === 'stok_real' || kolom === 'stok_min' || kolom === 'ppn') return angka(nilai);
+  if (kolom === 'expired_date') return tglIndo(nilai);
+  return String(nilai);
+}
+
+/** Ringkasan kolom yang berubah, mis. "Stok 450 → 0 (−450)" atau "Harga jual umum: Rp12.000 → Rp13.500". */
+function logPerubahan(r) {
+  var p = r.Perubahan || {};
+  var kunci = Object.keys(p);
+  if (!kunci.length) return '<span class="sub">—</span>';
+  var baris = [];
+  var stokBerubah = r.Tabel === 'stok_batch' && p.stok_real && r.Aksi === 'UBAH';
+  if (stokBerubah) {
+    var lama = Number(p.stok_real.lama || 0), baru = Number(p.stok_real.baru || 0), sel = baru - lama;
+    var warna = sel < 0 ? 'var(--bad)' : (sel > 0 ? 'var(--ok)' : '');
+    baris.push('<strong>Stok ' + angka(lama) + ' → ' + angka(baru) + '</strong> ' +
+      '<span style="color:' + warna + ';font-weight:700">(' + (sel > 0 ? '+' : '') + angka(sel) + ')</span>');
+  }
+  if (r.Tabel === 'stok_batch' && (r.Aksi === 'TAMBAH' || r.Aksi === 'HAPUS') && p.stok_real) {
+    var n = r.Aksi === 'TAMBAH' ? p.stok_real.baru : p.stok_real.lama;
+    baris.push('<strong>' + (r.Aksi === 'TAMBAH' ? 'Batch baru' : 'Batch dihapus') + ', stok ' + angka(n || 0) + '</strong>');
+  }
+  kunci.forEach(function (k) {
+    if (r.Tabel === 'stok_batch' && k === 'stok_real' && (stokBerubah || r.Aksi === 'TAMBAH' || r.Aksi === 'HAPUS')) return;
+    var a = p[k] || {};
+    baris.push('<span class="sub">' + esc(LOG_LABEL_KOLOM[k] || k) + ':</span> ' +
+      esc(logNilaiTeks(k, a.lama)) + ' → ' + esc(logNilaiTeks(k, a.baru)));
+  });
+  return baris.join('<br>');
+}
+
+function gambarPagerLog(res) {
+  var el = document.getElementById('logPager'); if (!el) return;
+  var total = Number(res.total) || 0, limit = LOG_LIMIT, offset = Number(res.offset) || 0;
+  if (!total) { el.innerHTML = ''; return; }
+  var halaman = Math.floor(offset / limit) + 1, jumlah = Math.ceil(total / limit);
+  var akhir = Math.min(offset + ((res.rows || []).length), total);
+  el.innerHTML = '<span class="sub">' + angka(offset + 1) + '–' + angka(akhir) + ' dari ' + angka(total) + ' baris</span>' +
+    '<span class="pager-tombol"><button class="btn btn-sm" data-logoffset="' + Math.max(0, offset - limit) + '"' + (offset <= 0 ? ' disabled' : '') + '>‹ Sebelumnya</button>' +
+    '<span class="sub">Halaman ' + angka(halaman) + ' dari ' + angka(jumlah) + '</span>' +
+    '<button class="btn btn-sm" data-logoffset="' + Number(res.next_offset || offset + limit) + '"' + (!res.has_more ? ' disabled' : '') + '>Berikutnya ›</button></span>';
+  el.onclick = function (e) {
+    var b = e.target.closest('[data-logoffset]');
+    if (!b || b.disabled) return;
+    muatLog(Number(b.dataset.logoffset));
+  };
+}
+
+function muatLog(offset) {
+  var tb = document.getElementById('logBody'); if (!tb) return;
+  tb.innerHTML = tabelKosong('Memuat log…', 6);
+  LOG_STATE.offset = offset;
+  api('log.list', {
+    tabel: val('logTabel') === 'semua' ? '' : val('logTabel'),
+    dari: val('logDari'), sampai: val('logSampai'), q: val('logCari'),
+    limit: LOG_LIMIT, offset: offset
+  }).then(function (res) {
+    var rows = (res && res.rows) || [];
+    LOG_STATE.rows = rows; LOG_STATE.total = Number(res && res.total) || 0;
+    if (!rows.length) { tb.innerHTML = tabelKosong('Belum ada perubahan tercatat pada rentang ini.', 6); gambarPagerLog(res || {}); return; }
+    tb.innerHTML = rows.map(function (r) {
+      var barang = '<strong>' + esc(r.Kode_Obat) + '</strong>' +
+        (r.Nama_Obat ? '<div class="cart-line-meta">' + esc(r.Nama_Obat) + '</div>' : '') +
+        (r.Kode_Batch ? '<div class="cart-line-meta">Batch ' + esc(r.Kode_Batch) + '</div>' : '');
+      var ket = (r.Keterangan ? esc(r.Keterangan) : '') +
+        (r.Ref ? '<div class="cart-line-meta">Ref: ' + esc(r.Ref) + '</div>' : '');
+      return '<tr><td>' + esc(logWaktu(r.Waktu)) + '</td>' +
+        '<td>' + (r.Oleh ? esc(r.Oleh) : '<span class="sub">—</span>') + '</td>' +
+        '<td>' + esc(LOG_LABEL_SUMBER[r.Sumber] || r.Sumber) + '</td>' +
+        '<td>' + barang + '</td>' +
+        '<td>' + logPerubahan(r) + '</td>' +
+        '<td>' + (ket || '<span class="sub">—</span>') + '</td></tr>';
+    }).join('');
+    gambarPagerLog(res || {});
+  }).catch(function (e) {
+    tb.innerHTML = '<tr><td colspan="6" class="empty">' + esc(e.message) + '</td></tr>';
+  });
+}
+
+VIEWS.log = {
+  title: 'Log Aktivitas',
+  render: function (el) {
+    el.innerHTML =
+      '<div class="card"><div class="card-head">' +
+        '<h3>Log perubahan stok &amp; master barang</h3>' +
+        '<select id="logTabel" class="inp" aria-label="Jenis log">' +
+          '<option value="semua">Semua</option><option value="stok_batch">Stok &amp; Batch</option><option value="master_barang">Master Barang</option>' +
+        '</select>' +
+        '<input id="logDari" class="inp" type="date" value="' + logTanggalWib(6) + '" aria-label="Dari tanggal">' +
+        '<input id="logSampai" class="inp" type="date" value="' + logTanggalWib(0) + '" aria-label="Sampai tanggal">' +
+        '<input id="logCari" class="inp" placeholder="Cari kode obat / batch / nama barang">' +
+        '<button id="logMuat" class="btn btn-primary">Tampilkan</button>' +
+      '</div>' +
+      '<p class="kpi-sub" style="margin-top:0">Setiap perubahan stok (penjualan, pembelian, edit faktur, retur, Stok Opname, persetujuan SO, form batch) dan master barang (harga, nama, status) tercatat otomatis: siapa, kapan, jalurnya, dan nilai lama → baru.</p>' +
+      '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Waktu</th><th>Oleh</th><th>Jalur</th><th>Barang</th><th>Perubahan</th><th>Keterangan / Ref</th></tr></thead><tbody id="logBody"></tbody></table></div>' +
+      '<div id="logPager" class="pager"></div></div>';
+    document.getElementById('logMuat').onclick = function () { muatLog(0); };
+    document.getElementById('logTabel').onchange = function () { muatLog(0); };
+    var timer = null;
+    document.getElementById('logCari').addEventListener('input', function () {
+      clearTimeout(timer); timer = setTimeout(function () { muatLog(0); }, 300);
+    });
+    muatLog(0);
+  }
+};
 
 /* --------------------------------------------------- Pelanggan / CRM ---- */
 

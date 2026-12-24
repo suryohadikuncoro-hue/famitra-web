@@ -282,7 +282,8 @@ test('kode obat dan kode batch bisa diubah saat mengubah batch', () => {
 
 test('mengubah kode obat atau kode batch saat edit meminta konfirmasi perpindahan stok', () => {
   const batch = { ID_Batch: 'b1', Kode_Obat: 'OB001', Kode_Batch: 'B01', Expired_Date: '2027-01-01', Stok_Real: 3, Harga_Modal_Batch: 1000 };
-  const dasar = { fsExp: '2027-01-01', fsStok: 3, fsModal: 1000 };
+  // fsAlasan wajib saat stok berubah (baru, sejak log audit 24 Des 2026).
+  const dasar = { fsExp: '2027-01-01', fsStok: 3, fsModal: 1000, fsAlasan: 'uji coba' };
 
   // Kode obat berpindah barang: confirm muncul, dan pembatalan membatalkan simpan.
   const pindah = simpanFormBatch(jalankanFormBatch(batch, null, { nilai: Object.assign({ fsKode: 'OB002', fsBatch: 'B01' }, dasar), konfirmasi: false }));
