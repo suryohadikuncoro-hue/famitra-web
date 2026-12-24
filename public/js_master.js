@@ -1011,6 +1011,10 @@ VIEWS.opname = {
     document.getElementById('opCari').oninput = function () {
       clearTimeout(opCariTimer); opCariTimer = setTimeout(function () { muatOpnameKerja(0); }, 250);
     };
+    // Samakan dropdown dengan filter yang benar-benar dipakai. OPNAME_FILTER
+    // bisa tersisa dari kunjungan sebelumnya saat menu dibuka ulang, sedangkan
+    // <select> hasil render selalu menampilkan opsi pertama ("Belum dihitung").
+    document.getElementById('opFilter').value = OPNAME_FILTER;
     document.getElementById('opFilter').onchange = function () { OPNAME_FILTER = this.value; renderOpnameRows(); };
     document.getElementById('opSort').onchange = function () { muatOpnameKerja(0); };
     document.getElementById('opSimpan').onclick = simpanHasilOpname;
@@ -1094,15 +1098,29 @@ function opnameSimpanDraft() {
     localStorage.setItem(kunci, JSON.stringify(OPNAME_DRAFT));
   } catch (e) { /* localStorage bisa diblokir; draft tetap di memori */ }
 }
+/** Apakah baris cocok dengan filter tampilan aktif (Belum / Semua / Sudah dihitung). */
+function opnameBarisCocokFilter(r) {
+  var counted = opnameIsCounted(r);
+  if (OPNAME_FILTER === 'belum' && counted) return false;
+  if (OPNAME_FILTER === 'sudah' && !counted) return false;
+  return true;
+}
+function opnameInfoTotal() {
+  return val('opCari')
+    ? ' · ' + angka(OPNAME_TOTAL) + ' cocok pencarian dari ' + angka(OPNAME_TOTAL_SEMUA) + ' batch aktif.'
+    : 'Total ' + angka(OPNAME_TOTAL_SEMUA) + ' batch aktif.';
+}
+function gambarProgresOpname(jumlah) {
+  var el = document.getElementById('opProgress');
+  if (!el) return;
+  el.innerHTML = '<strong>' + angka(jumlah) + '</strong> item di halaman ini' + (OPNAME_FILTER === 'belum' ? ' untuk dihitung' : '') + '<span class="sub">' + opnameInfoTotal() + '</span>';
+}
 function opnameVisibleRows() {
   var q = val('opCari').toLocaleLowerCase();
   var sort = val('opSort') || 'nama';
   var rows = OPNAME_ROWS.filter(function (r) {
     if (q && [r.Nama_Obat, r.Kode_Obat, r.Kode_Batch].join(' ').toLocaleLowerCase().indexOf(q) < 0) return false;
-    var counted = opnameIsCounted(r);
-    if (OPNAME_FILTER === 'belum' && counted) return false;
-    if (OPNAME_FILTER === 'sudah' && !counted) return false;
-    return true;
+    return opnameBarisCocokFilter(r);
   });
   rows.sort(function (a, b) {
     if (sort === 'expired') return String(a.Expired_Date || '9999').localeCompare(String(b.Expired_Date || '9999'));
@@ -1138,10 +1156,7 @@ function renderOpnameRows() {
   var body = document.getElementById('opBody'), empty = document.getElementById('opEmpty');
   if (!body) return;
   var rows = opnameVisibleRows();
-  var infoTotal = val('opCari')
-    ? ' · ' + angka(OPNAME_TOTAL) + ' cocok pencarian dari ' + angka(OPNAME_TOTAL_SEMUA) + ' batch aktif.'
-    : 'Total ' + angka(OPNAME_TOTAL_SEMUA) + ' batch aktif.';
-  document.getElementById('opProgress').innerHTML = '<strong>' + angka(rows.length) + '</strong> item di halaman ini' + (OPNAME_FILTER === 'belum' ? ' untuk dihitung' : '') + '<span class="sub">' + infoTotal + '</span>';
+  gambarProgresOpname(rows.length);
   if (!rows.length) { body.innerHTML = ''; empty.hidden = false; empty.textContent = OPNAME_TOTAL_SEMUA ? 'Tidak ada item yang cocok dengan filter ini di halaman ini.' : 'Belum ada batch yang dapat dihitung.'; gambarPagerOpname(); return; }
   empty.hidden = true;
   body.innerHTML = rows.map(function (r) {
@@ -1160,6 +1175,21 @@ function renderOpnameRows() {
       renderOpnameKpi();
       var row = this.closest('tr');
       row.querySelector('[data-label="Status"]').innerHTML = opnameBadge(r);
+    };
+    // Isian dikunci (blur / Tab / Enter / klik tombol): bila status baris tidak
+    // lagi cocok dengan filter aktif — mis. baru dihitung saat filter "Belum
+    // dihitung", atau dikosongkan saat filter "Sudah dihitung" — keluarkan
+    // barisnya dari daftar. Hanya baris itu yang dibuang (bukan render ulang
+    // seluruh tabel) supaya fokus input lain tidak hilang. Data & draft tetap;
+    // baris muncul lagi di filter "Semua item"/"Sudah dihitung".
+    input.onchange = function () {
+      var r = OPNAME_ROWS[Number(this.dataset.opIndex)];
+      if (!r || opnameBarisCocokFilter(r)) return;
+      var tr = this.closest('tr');
+      if (tr && tr.parentNode) tr.parentNode.removeChild(tr);
+      var sisa = body.querySelectorAll('.op-qty').length;
+      gambarProgresOpname(sisa);
+      if (!sisa) { empty.hidden = false; empty.textContent = OPNAME_TOTAL_SEMUA ? 'Tidak ada item yang cocok dengan filter ini di halaman ini.' : 'Belum ada batch yang dapat dihitung.'; }
     };
   });
   gambarPagerOpname();
