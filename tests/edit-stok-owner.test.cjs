@@ -29,10 +29,11 @@ function sumberFungsi(nama) {
 }
 
 // ---------------------------------------------------------------- API ------
-test('PERM: stok.simpanBatch dan stok.ubah hanya Owner; opname.* tetap semua role', () => {
+test('PERM: stok.simpanBatch dan stok.ubah hanya Owner; opname.list/simpan tetap semua role', () => {
   assert.ok(api.includes('"stok.simpanBatch": ["Owner"]'), 'stok.simpanBatch hanya Owner');
   assert.ok(api.includes('"stok.ubah": ["Owner"]'), 'stok.ubah hanya Owner');
-  for (const nama of ['opname.kandidat', 'opname.list', 'opname.simpan']) {
+  assert.ok(api.includes('"opname.kandidat": ["Apoteker", "Kasir"]'), 'hitung fisik SO oleh Apoteker & Kasir');
+  for (const nama of ['opname.list', 'opname.simpan']) {
     assert.ok(api.includes(`"${nama}": ["Owner", "Apoteker", "Kasir"]`), `PERM ${nama} tetap mencakup ketiga role`);
   }
 });

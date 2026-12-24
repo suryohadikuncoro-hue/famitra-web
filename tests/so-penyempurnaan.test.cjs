@@ -41,10 +41,12 @@ function potongApi(mulai, akhir) {
 }
 
 // ---------------------------------------------------------------- API ------
-test('PERM: opname.setujui & opname.tolak hanya Owner; SO simpan tetap semua role', () => {
+test('PERM: keputusan & pratinjau SO hanya Owner; kandidat Apoteker & Kasir; list/simpan semua role', () => {
   assert.ok(api.includes('"opname.setujui": ["Owner"]'));
   assert.ok(api.includes('"opname.tolak": ["Owner"]'));
-  for (const nama of ['opname.kandidat', 'opname.list', 'opname.simpan']) {
+  assert.ok(api.includes('"opname.pratinjau": ["Owner"]'));
+  assert.ok(api.includes('"opname.kandidat": ["Apoteker", "Kasir"]'), 'Owner tidak ikut menghitung fisik');
+  for (const nama of ['opname.list', 'opname.simpan']) {
     assert.ok(api.includes(`"${nama}": ["Owner", "Apoteker", "Kasir"]`), `PERM ${nama}`);
   }
 });
@@ -90,13 +92,16 @@ test('opname.tolak: Owner saja, status DITOLAK + alasan, tidak mengubah stok', (
   assert.doesNotMatch(h, /stok_real|stok_batch/);
 });
 
-test('opname.list mengirim Status & keputusan tanpa stok sistem/selisih', () => {
+test('opname.list mengirim Status & keputusan; stok sistem/selisih hanya untuk Owner', () => {
   const h = potongApi('if (name === "opname.list")', 'stok.ubah (Ubah stok di Master Barang)');
   const map = h.slice(h.indexOf('.map((x) => ('));
   assert.match(map, /Status: x\.status \|\| "DISETUJUI"/);
   assert.match(map, /Diputuskan_Oleh: x\.diputuskan_oleh/);
   assert.match(map, /Alasan_Tolak: x\.alasan_tolak/);
-  assert.doesNotMatch(map, /Stok_Sistem|stok_sistem|Selisih|selisih/);
+  assert.match(map, /\.\.\.\(lihatStok \? sistemSelisih\(x\) : \{\}\)/);
+  assert.doesNotMatch(map.replace(/\.\.\.\(lihatStok \? sistemSelisih\(x\) : \{\}\)/, ''), /Stok_Sistem|Selisih/, 'field stok/selisih hanya ditambahkan lewat cabang Owner');
+  assert.doesNotMatch(map, /Harga|Modal/);
+  assert.match(h, /const cabang = cabangSesi\(s\), lihatStok = s\.role === "Owner";/);
   assert.match(h, /order=tanggal\.desc,diajukan_at\.desc,id\.desc/);
 });
 
@@ -253,50 +258,63 @@ test('lencana status SO: Menunggu persetujuan / Disetujui / Ditolak', () => {
   assert.match(tolak, /title="hitung ulang"/);
 });
 
-test('Owner menyetujui usulan SO lewat modal → opname.setujui', async () => {
+test('Owner menyetujui usulan SO lewat modal → pratinjau selisih lalu opname.setujui', async () => {
   const state = { modal: null, api: [], toast: [], muat: 0, tutup: 0 };
+  const pratinjau = { ID: 'OP-1', Kode_Obat: 'ACETYL', Kode_Batch: 'B1', Stok_Sistem: 12, Stok_Fisik: 10, Selisih: -2, Ada_Selisih: true, Petugas: 'kasir', Keterangan: 'SO Des' };
   const ctx = vm.createContext({
     OPNAME_RIWAYAT: [{ ID: 'OP-1', Kode_Obat: 'ACETYL', Kode_Batch: 'B1', Stok_Fisik: 10, Petugas: 'kasir', Keterangan: 'SO Des', Status: 'MENUNGGU' }],
-    esc: (v) => String(v == null ? '' : v), angka: (n) => String(n),
+    esc: (v) => String(v == null ? '' : v), angka: (n) => String(n), isFinite,
     modalBuka: (judul, html, aksi) => { state.modal = { judul, html, aksi }; },
     modalTutup: () => { state.tutup++; },
     toast: (p) => { state.toast.push(p); },
-    api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(true); },
+    api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(nama === 'opname.pratinjau' ? pratinjau : true); },
     muatRiwayatOpname: () => { state.muat++; }
   });
-  vm.runInContext(sumberFungsi('setujuiOpname'), ctx);
+  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'setujuiOpname']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.setujuiOpname('OP-1');
+  await new Promise((r) => setImmediate(r));
   assert.equal(state.modal.judul, 'Setujui hasil SO');
   assert.match(state.modal.html, /ACETYL/);
   assert.match(state.modal.html, /10<\/strong> unit/);
+  assert.match(state.modal.html, /Stok sistem saat ini/);
+  assert.match(state.modal.html, /Ada selisih -2 unit/);
   const tombol = state.modal.aksi.find((a) => a.label === 'Setujui');
   const self = { disabled: false, textContent: '' };
   tombol.aksi.call(self);
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(JSON.parse(JSON.stringify(state.api)), [{ nama: 'opname.setujui', data: { ID: 'OP-1' } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.api)), [
+    { nama: 'opname.pratinjau', data: { ID: 'OP-1' } },
+    { nama: 'opname.setujui', data: { ID: 'OP-1' } }
+  ]);
   assert.equal(state.muat, 1);
   assert.match(state.toast[0], /SO disetujui/);
 });
 
-test('Owner menolak usulan SO dengan alasan → opname.tolak', async () => {
+test('Owner menolak usulan SO dengan alasan → pratinjau lalu opname.tolak', async () => {
   const state = { modal: null, api: [], toast: [], muat: 0 };
+  const pratinjau = { ID: 'OP-2', Kode_Obat: 'ACETYL', Kode_Batch: 'B1', Stok_Sistem: 0, Stok_Fisik: 0, Selisih: 0, Ada_Selisih: false, Petugas: 'kasir' };
   const ctx = vm.createContext({
     OPNAME_RIWAYAT: [{ ID: 'OP-2', Kode_Obat: 'ACETYL', Kode_Batch: 'B1', Stok_Fisik: 0, Petugas: 'kasir', Status: 'MENUNGGU' }],
-    esc: (v) => String(v == null ? '' : v), angka: (n) => String(n),
+    esc: (v) => String(v == null ? '' : v), angka: (n) => String(n), isFinite,
     modalBuka: (judul, html, aksi) => { state.modal = { judul, html, aksi }; },
     modalTutup: () => {},
     toast: (p) => { state.toast.push(p); },
     val: (id) => (id === 'opTolakAlasan' ? 'hitung ulang' : ''),
-    api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(true); },
+    api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(nama === 'opname.pratinjau' ? pratinjau : true); },
     muatRiwayatOpname: () => { state.muat++; }
   });
-  vm.runInContext(sumberFungsi('tolakOpname'), ctx);
+  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'tolakOpname']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.tolakOpname('OP-2');
+  await new Promise((r) => setImmediate(r));
   assert.equal(state.modal.judul, 'Tolak hasil SO');
+  assert.match(state.modal.html, /Tidak ada selisih \(fisik = sistem\)/);
   const tombol = state.modal.aksi.find((a) => a.label === 'Tolak');
   tombol.aksi.call({ disabled: false, textContent: '' });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(JSON.parse(JSON.stringify(state.api)), [{ nama: 'opname.tolak', data: { ID: 'OP-2', Alasan: 'hitung ulang' } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.api)), [
+    { nama: 'opname.pratinjau', data: { ID: 'OP-2' } },
+    { nama: 'opname.tolak', data: { ID: 'OP-2', Alasan: 'hitung ulang' } }
+  ]);
   assert.match(state.toast[0], /ditolak; stok tidak berubah/);
 });
 

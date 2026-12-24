@@ -1,5 +1,7 @@
-// Uji regresi SO buta: stok sistem tidak boleh tampil di menu Stok Opname
-// maupun dikirim Edge Function, dan semua role (termasuk Kasir) boleh SO.
+// Uji regresi SO buta untuk Apoteker/Kasir: stok sistem, selisih, dan harga
+// tidak boleh tampil di layar hitung SO maupun dikirim Edge Function ke mereka.
+// Keputusan pemilik 25 Des 2026: Owner tidak ikut hitung fisik; Owner hanya
+// meninjau usulan (stok sistem, stok fisik, selisih) sebelum menyetujui.
 // Tanpa kredensial, database, browser, atau jaringan.
 // Run: node --test tests/opname-blind.test.cjs
 const { test } = require('node:test');
@@ -36,9 +38,13 @@ function sumberFungsi(nama, sumber = js) {
 }
 
 // ---------------------------------------------------------------- API ------
-test('semua role (Owner, Apoteker, Kasir) boleh menjalankan SO', () => {
-  for (const nama of ['opname.kandidat', 'opname.list', 'opname.simpan']) {
+test('hitung fisik SO untuk Apoteker & Kasir; list/simpan tiga role; keputusan Owner saja', () => {
+  assert.ok(api.includes('"opname.kandidat": ["Apoteker", "Kasir"]'), 'Owner tidak ikut melakukan SO');
+  for (const nama of ['opname.list', 'opname.simpan']) {
     assert.ok(api.includes(`"${nama}": ["Owner", "Apoteker", "Kasir"]`), `PERM ${nama} mencakup ketiga role`);
+  }
+  for (const nama of ['opname.pratinjau', 'opname.setujui', 'opname.tolak']) {
+    assert.ok(api.includes(`"${nama}": ["Owner"]`), `PERM ${nama} hanya Owner`);
   }
   const barisKasir = api.split('\n').find((b) => b.includes('Kasir: [{ id: "dashboard"'));
   assert.ok(barisKasir, 'menu Kasir ditemukan');
@@ -60,11 +66,18 @@ test('opname.kandidat tidak pernah meminta atau mengirim stok sistem, harga, ata
   assert.match(handlerKandidat, /cabangSesi\(s\)/, 'selalu dibatasi cabang sesi');
 });
 
-test('opname.list tidak mengirim Stok_Sistem maupun Selisih', () => {
+test('opname.list: stok sistem & selisih hanya ditambahkan untuk Owner; Kasir/Apoteker tetap buta', () => {
   assert.notEqual(awalList, -1, 'handler opname.list ada');
+  assert.match(handlerList, /const cabang = cabangSesi\(s\), lihatStok = s\.role === "Owner";/);
+  assert.match(handlerList, /if \(lihatStok\) \{/);
+  assert.match(handlerList, /semua\("stok_batch", `\?cabang_id=eq\.\$\{encodeURIComponent\(cabang\)\}&kode_obat=in\.\(\$\{daftarIn\(kodeTunggu\)\}\)&select=kode_obat,kode_batch,stok_real`\)/);
+  assert.match(handlerList, /if \(status === "DISETUJUI"\) return \{ Stok_Sistem: Number\(x\.stok_sistem \|\| 0\), Selisih: Number\(x\.selisih \|\| 0\) \};/);
+  assert.match(handlerList, /if \(status !== "MENUNGGU"\) return \{ Stok_Sistem: null, Selisih: null \};/);
+  assert.match(handlerList, /Selisih: sistem === null \? null : Number\(x\.stok_fisik \|\| 0\) - sistem/);
   const map = handlerList.slice(handlerList.indexOf('.map((x) => ('));
   assert.match(map, /Stok_Fisik: x\.stok_fisik/);
-  assert.doesNotMatch(map, /Stok_Sistem|stok_sistem|Selisih|selisih/, 'stok sistem & selisih tidak dibalikkan ke klien');
+  assert.match(map, /\.\.\.\(lihatStok \? sistemSelisih\(x\) : \{\}\)/);
+  assert.doesNotMatch(map, /Harga|Modal/, 'harga tetap tidak pernah dikirim');
 });
 
 test('opname.simpan hanya membalas ID; selisih tetap dihitung & dicatat server', () => {
@@ -75,24 +88,37 @@ test('opname.simpan hanya membalas ID; selisih tetap dihitung & dicatat server',
 });
 
 // ----------------------------------------------------------- Frontend ------
-test('tampilan SO tidak memuat kolom, KPI, filter, atau urutan berbasis stok sistem/selisih', () => {
-  assert.doesNotMatch(bagianOpname, /<th[^>]*>Stok sistem<\/th>/);
-  assert.doesNotMatch(bagianOpname, /data-label="Stok sistem"/);
-  assert.doesNotMatch(bagianOpname, /<th[^>]*>Selisih<\/th>|data-label="Selisih"/);
-  assert.doesNotMatch(bagianOpname, /op-system|op-diff|op-bad|op-warn/);
-  assert.doesNotMatch(bagianOpname, /Stok kurang|Stok lebih|Item berselisih/);
-  assert.doesNotMatch(bagianOpname, /Ada selisih|Selisih terbesar|value="selisih"/);
-  assert.doesNotMatch(bagianOpname, /opnameDiff|Stok_Real|Stok_Sistem|r\.Selisih|Stok_Sistem/);
-  assert.match(bagianOpname, /<th>Obat \/ kode<\/th><th>Batch & ED<\/th><th class="c">Stok fisik<\/th><th>Status<\/th>/);
+test('tampilan hitung SO Kasir/Apoteker tetap buta: 4 kolom tanpa stok sistem/selisih, tanpa input Owner', () => {
+  const mulai = bagianOpname.indexOf('if (bolehEditStok()) { renderOpnameOwner(el); return; }');
+  assert.notEqual(mulai, -1, 'render SO memisahkan layar Owner');
+  const hitung = bagianOpname.slice(mulai);
+  const renderNonOwner = hitung.slice(hitung.indexOf('el.innerHTML ='), hitung.indexOf("document.getElementById('opMuat').onclick = function () { muatOpnameKerja(); }"));
+  assert.match(renderNonOwner, /<th>Obat \/ kode<\/th><th>Batch & ED<\/th><th class="c">Stok fisik<\/th><th>Status<\/th>/);
+  assert.doesNotMatch(renderNonOwner, /<th[^>]*>(Stok sistem|Selisih)<\/th>|Stok_Real|Stok_Sistem|data-label="Stok sistem"|data-label="Selisih"/);
   assert.match(bagianOpname, /<option value="sudah">Sudah dihitung<\/option>/);
   assert.match(bagianOpname, /<span>Sudah dihitung<\/span>/);
 });
 
-test('riwayat SO hanya menampilkan fisik, tanpa sistem & selisih', () => {
-  const riwayat = bagianOpname.slice(bagianOpname.indexOf('<div class="card op-history">'));
-  const thead = riwayat.slice(0, riwayat.indexOf('</thead>'));
-  assert.match(thead, /<th>Tanggal<\/th><th>Obat<\/th><th>Batch<\/th><th class="c">Fisik<\/th><th>Keterangan<\/th><th>Petugas<\/th><th>Status<\/th>/);
-  assert.doesNotMatch(thead, /Sistem|Selisih/);
+test('tampilan SO Owner: hanya persetujuan + riwayat dengan stok sistem & selisih, tanpa input stok fisik', () => {
+  const owner = bagianOpname.slice(bagianOpname.indexOf('function renderOpnameOwner('), bagianOpname.indexOf('function opnameSelisihTeks'));
+  assert.match(owner, /PERSETUJUAN STOK OPNAME/);
+  assert.match(owner, /Owner tidak mengisi stok fisik/);
+  assert.match(owner, /<th class="c">Stok sistem<\/th><th class="c">Stok fisik<\/th><th class="c">Selisih<\/th>/);
+  assert.match(owner, /<th class="c">Stok sistem<\/th><th class="c">Fisik<\/th><th class="c">Selisih<\/th>/);
+  assert.match(owner, /muatRiwayatOpname\(\)/);
+  assert.doesNotMatch(owner, /op-qty|opSimpan|Simpan hasil SO|opname\.kandidat|opname\.simpan|opnameMuatDraft|opBody/);
+});
+
+test('riwayat SO Owner menampilkan stok sistem & selisih; riwayat non-Owner tetap 7 kolom tanpa keduanya', () => {
+  assert.match(bagianOpname, /<th>Tanggal<\/th><th>Obat<\/th><th>Batch<\/th><th class="c">Stok sistem<\/th><th class="c">Fisik<\/th><th class="c">Selisih<\/th><th>Keterangan<\/th><th>Petugas<\/th><th>Status<\/th>/);
+  const awalNonOwner = bagianOpname.indexOf("'<div class=\"card op-history\">");
+  const nonOwner = bagianOpname.slice(awalNonOwner, bagianOpname.indexOf("document.getElementById('opMuat').onclick = function () { muatOpnameKerja(); }"));
+  assert.match(nonOwner, /<th>Tanggal<\/th><th>Obat<\/th><th>Batch<\/th><th class="c">Fisik<\/th><th>Keterangan<\/th><th>Petugas<\/th><th>Status<\/th>/);
+  assert.doesNotMatch(nonOwner, /Stok sistem|Selisih/);
+  const rif = bagianOpname.slice(bagianOpname.indexOf('function muatRiwayatOpname('));
+  assert.match(rif, /var owner = bolehEditStok\(\), kolom = owner \? 9 : 7;/);
+  assert.match(rif, /owner \? '<td class="c num">' \+ \(r\.Stok_Sistem == null \? '—' : angka\(r\.Stok_Sistem\)\) \+ '<\/td>' : ''/);
+  assert.match(rif, /owner \? '<td class="c num">' \+ opnameSelisihTeks\(r\.Selisih\) \+ '<\/td>' : ''/);
 });
 
 test('muatOpnameKerja memanggil opname.kandidat, bukan stok.list', () => {

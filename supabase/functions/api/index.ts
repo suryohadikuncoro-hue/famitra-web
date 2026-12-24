@@ -109,12 +109,18 @@ var PERM = {
   // hanya menghitung fisik tanpa melihat stok sistem.
   "stok.simpanBatch": ["Owner"],
   "stok.ubah": ["Owner"],
-  "opname.kandidat": ["Owner", "Apoteker", "Kasir"],
+  // Owner tidak ikut melakukan SO (tidak mengisi stok fisik); hitung fisik
+  // dilakukan Apoteker/Kasir dan hasilnya menjadi usulan untuk disetujui Owner.
+  // opname.simpan tetap menerima Owner karena jalur Ubah stok di Master Barang
+  // (stok.ubah) memakai opname.simpan sebagai pencatatannya.
+  "opname.kandidat": ["Apoteker", "Kasir"],
   "opname.list": ["Owner", "Apoteker", "Kasir"],
   "opname.simpan": ["Owner", "Apoteker", "Kasir"],
   // SO dari Kasir/Apoteker berstatus usulan; hanya Owner yang menyetujui/menolak.
   "opname.setujui": ["Owner"],
   "opname.tolak": ["Owner"],
+  // Pratinjau selisih terkini untuk popup persetujuan Owner sebelum memutuskan.
+  "opname.pratinjau": ["Owner"],
   // Log audit perubahan stok & master barang (tabel public.log_audit) khusus Owner.
   "log.list": ["Owner"],
   "crm.list": ["Owner", "Apoteker"],
@@ -1435,6 +1441,21 @@ async function action(name, data, s) {
     const x = await r.json();
     return Array.isArray(x) ? x[0] : x;
   }
+  if (name === "opname.pratinjau") {
+    // Owner perlu mengetahui ada/tidaknya selisih SEBELUM menyetujui usulan SO.
+    // Stok sistem dibaca ulang dari stok_batch saat ini (bisa berubah selama
+    // menunggu), lalu dibandingkan dengan stok fisik yang diusulkan.
+    const cabang = cabangSesi(s);
+    const id = String(data.ID || "").trim();
+    if (!id) throw new Error("ID SO wajib diisi.");
+    const so = await one("stok_opname", `?id=eq.${encodeURIComponent(id)}&cabang_id=eq.${encodeURIComponent(cabang)}&select=*`);
+    if (!so) throw new Error("Data SO tidak ditemukan pada cabang ini.");
+    if ((so.status || "DISETUJUI") !== "MENUNGGU") throw new Error("SO ini sudah diproses (status: " + String(so.status || "-") + ").");
+    const b = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(so.kode_obat)}&kode_batch=eq.${encodeURIComponent(so.kode_batch)}&select=stok_real`);
+    if (!b) throw new Error("Batch stok tidak ditemukan pada cabang aktif.");
+    const sistem = Number(b.stok_real || 0), fisik = Number(so.stok_fisik), selisih = fisik - sistem;
+    return { ID: id, Kode_Obat: so.kode_obat, Kode_Batch: so.kode_batch, Stok_Sistem: sistem, Stok_Fisik: fisik, Selisih: selisih, Ada_Selisih: selisih !== 0, Keterangan: so.keterangan || "", Petugas: so.petugas || "" };
+  }
   if (name === "log.list") {
     // Riwayat perubahan stok & master barang (tabel public.log_audit, diisi
     // trigger database). Hanya Owner (PERM), selalu dibatasi ke cabang sesi.
@@ -1518,10 +1539,31 @@ async function action(name, data, s) {
     return { rows, total, total_semua: totalSemua, limit, offset, has_more: offset + rows.length < total };
   }
   if (name === "opname.list") {
-    const r = await db("stok_opname", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&select=*&order=tanggal.desc,diajukan_at.desc,id.desc&limit=200`);
+    const cabang = cabangSesi(s), lihatStok = s.role === "Owner";
+    const r = await db("stok_opname", `?cabang_id=eq.${encodeURIComponent(cabang)}&select=*&order=tanggal.desc,diajukan_at.desc,id.desc&limit=200`);
     if (!r.ok) throw new Error(await r.text());
-    // Stok sistem & selisih tidak dikirim ke role mana pun selama SO buta.
-    return (await r.json()).map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas, Status: x.status || "DISETUJUI", Diajukan_At: x.diajukan_at || null, Diputuskan_Oleh: x.diputuskan_oleh || null, Diputuskan_At: x.diputuskan_at || null, Alasan_Tolak: x.alasan_tolak || null }));
+    const daftar = await r.json();
+    // Hanya Owner (penyetuju) yang melihat stok sistem & selisih; Kasir/Apoteker
+    // tetap buta SO. Untuk usulan MENUNGGU, stok sistem diambil LIVE dari
+    // stok_batch saat ini (baris usulan menyimpan stok_sistem 0); DISETUJUI
+    // memakai angka historis tersimpan; DITOLAK tidak diterapkan (null).
+    const stokKini = {};
+    if (lihatStok) {
+      const kodeTunggu = [...new Set(daftar.filter((x) => (x.status || "DISETUJUI") === "MENUNGGU").map((x) => x.kode_obat).filter(Boolean))];
+      if (kodeTunggu.length) {
+        const batches = await semua("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=in.(${daftarIn(kodeTunggu)})&select=kode_obat,kode_batch,stok_real`);
+        for (const b of batches) stokKini[`${b.kode_obat}|${b.kode_batch}`] = Number(b.stok_real || 0);
+      }
+    }
+    const sistemSelisih = (x) => {
+      const status = x.status || "DISETUJUI";
+      if (status === "DISETUJUI") return { Stok_Sistem: Number(x.stok_sistem || 0), Selisih: Number(x.selisih || 0) };
+      if (status !== "MENUNGGU") return { Stok_Sistem: null, Selisih: null };
+      const kunci = `${x.kode_obat}|${x.kode_batch}`;
+      const sistem = Object.prototype.hasOwnProperty.call(stokKini, kunci) ? stokKini[kunci] : null;
+      return { Stok_Sistem: sistem, Selisih: sistem === null ? null : Number(x.stok_fisik || 0) - sistem };
+    };
+    return daftar.map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas, Status: x.status || "DISETUJUI", Diajukan_At: x.diajukan_at || null, Diputuskan_Oleh: x.diputuskan_oleh || null, Diputuskan_At: x.diputuskan_at || null, Alasan_Tolak: x.alasan_tolak || null, ...(lihatStok ? sistemSelisih(x) : {}) }));
   }
   // stok.ubah (Ubah stok di Master Barang) khusus Owner dan memakai jalur
   // pencatatan yang sama dengan opname.simpan supaya koreksi tetap masuk riwayat.

@@ -961,11 +961,13 @@ function formBatch(s, produk) {
 }
 
 /* --------------------------------------------------- Stok Opname ---------
-   SO buta untuk semua role: stok sistem, selisih, dan harga tidak pernah
-   ditampilkan maupun dikirim server (lihat opname.kandidat/opname.list di API).
-   Petugas hanya mengisi stok fisik; selisih dihitung server saat menyimpan.
-   SO dari Kasir/Apoteker berstatus usulan (MENUNGGU) dan baru mengubah stok
-   setelah disetujui Owner lewat opname.setujui; SO Owner langsung diterapkan. */
+   Hitung fisik (SO) dilakukan Apoteker/Kasir dan bersifat buta bagi mereka:
+   stok sistem, selisih, dan harga tidak pernah ditampilkan maupun dikirim
+   server (lihat opname.kandidat/opname.list di API). Hasil hitung menjadi
+   usulan MENUNGGU untuk Owner.
+   Owner tidak ikut mengisi stok fisik; menunya hanya meninjau usulan — stok
+   sistem, stok fisik, dan selisih (opname.list + opname.pratinjau) — lalu
+   menyetujui (stok batch diset ke angka fisik) atau menolak. */
 var OPNAME_ROWS = [];
 var OPNAME_FILTER = 'belum';
 var OPNAME_DRAFT = {};
@@ -979,10 +981,13 @@ var OPNAME_REQ = 0;
 VIEWS.opname = {
   title: 'Stok Opname',
   render: function (el) {
+    // Owner tidak ikut melakukan SO / input stok fisik: layarnya khusus
+    // meninjau usulan (stok sistem, fisik, selisih) lalu menyetujui/menolak.
+    if (bolehEditStok()) { renderOpnameOwner(el); return; }
     el.innerHTML =
       '<div class="op-head card">' +
         '<div class="op-head-main"><span class="eyebrow">PENGHITUNGAN STOK</span><h3>Stok Opname</h3>' +
-          '<p class="kpi-sub">Hitung stok fisik per batch. Stok sistem disembunyikan; ' + (bolehEditStok() ? 'selisih dihitung otomatis oleh sistem saat hasil SO disimpan.' : 'hasil hitung diajukan ke Owner dan stok baru berubah setelah disetujui.') + '</p></div>' +
+          '<p class="kpi-sub">Hitung stok fisik per batch. Stok sistem disembunyikan; hasil hitung diajukan ke Owner dan stok baru berubah setelah disetujui.</p></div>' +
         '<button id="opMuat" class="btn">Muat ulang</button>' +
       '</div>' +
       '<div class="op-kpi-grid" id="opKpi"></div>' +
@@ -998,9 +1003,6 @@ VIEWS.opname = {
         '<div class="op-pager" id="opPager"></div>' +
         '<div class="op-actions"><span class="sub" id="opSaveHint">Isi stok fisik pada item yang dihitung.</span><button id="opSimpan" class="btn btn-primary" disabled>Simpan hasil SO</button></div>' +
       '</div>' +
-      (bolehEditStok() ? '<div class="card op-approval" id="opApprovalCard" hidden>' +
-        '<div class="card-head"><h3>Menunggu persetujuan Owner</h3><span class="sub" id="opApprovalInfo"></span></div>' +
-        '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Fisik</th><th>Keterangan</th><th>Diajukan oleh</th><th></th></tr></thead><tbody id="opApproval"></tbody></table></div></div>' : '') +
       '<div class="card op-history"><div class="card-head"><h3>Riwayat hitung fisik terakhir</h3><span class="sub">Maksimal 200 catatan terbaru</span></div>' +
         '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Fisik</th><th>Keterangan</th><th>Petugas</th><th>Status</th></tr></thead><tbody id="opHistory"></tbody></table></div></div>';
 
@@ -1018,6 +1020,53 @@ VIEWS.opname = {
     muatRiwayatOpname();
   }
 };
+
+/* Layar Stok Opname untuk Owner: tanpa tabel hitung/input stok fisik.
+   Hanya kartu usulan yang menunggu keputusan (dengan stok sistem, stok fisik,
+   dan selisih) + riwayat. */
+function renderOpnameOwner(el) {
+  el.innerHTML =
+    '<div class="op-head card">' +
+      '<div class="op-head-main"><span class="eyebrow">PERSETUJUAN STOK OPNAME</span><h3>Stok Opname</h3>' +
+        '<p class="kpi-sub">Owner tidak mengisi stok fisik. Tinjau usulan hitung fisik dari Apoteker/Kasir — periksa stok sistem, stok fisik, dan selisihnya sebelum menyetujui.</p></div>' +
+      '<button id="opMuat" class="btn">Muat ulang</button>' +
+    '</div>' +
+    '<div class="card op-approval" id="opApprovalCard">' +
+      '<div class="card-head"><h3>Menunggu persetujuan Owner</h3><span class="sub" id="opApprovalInfo"></span></div>' +
+      '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Stok sistem</th><th class="c">Stok fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Diajukan oleh</th><th></th></tr></thead><tbody id="opApproval"></tbody></table></div></div>' +
+    '<div class="card op-history"><div class="card-head"><h3>Riwayat hitung fisik terakhir</h3><span class="sub">Maksimal 200 catatan terbaru</span></div>' +
+      '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Stok sistem</th><th class="c">Fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Petugas</th><th>Status</th></tr></thead><tbody id="opHistory"></tbody></table></div></div>';
+  document.getElementById('opMuat').onclick = function () { muatRiwayatOpname(); };
+  muatRiwayatOpname();
+}
+
+/** Angka selisih berwarna: negatif merah, positif hijau, 0 netral. */
+function opnameSelisihTeks(sel) {
+  if (sel === null || sel === undefined || sel === '') return '<span class="sub">—</span>';
+  var n = Number(sel);
+  if (!isFinite(n)) return '<span class="sub">—</span>';
+  var warna = n < 0 ? 'var(--bad)' : (n > 0 ? 'var(--ok)' : '');
+  return '<strong' + (warna ? ' style="color:' + warna + '"' : '') + '>' + (n > 0 ? '+' : '') + angka(n) + '</strong>';
+}
+
+/** Chip penanda ada/tidaknya selisih untuk popup persetujuan Owner. */
+function opnameSelisihBadge(sel) {
+  if (sel === null || sel === undefined || sel === '') return '<span class="chip">Selisih tidak tersedia</span>';
+  var n = Number(sel);
+  if (!isFinite(n)) return '<span class="chip">Selisih tidak tersedia</span>';
+  if (n === 0) return '<span class="chip chip-ok">Tidak ada selisih (fisik = sistem)</span>';
+  return '<span class="chip chip-warn">Ada selisih ' + (n > 0 ? '+' : '') + angka(n) + ' unit (' + (n > 0 ? 'fisik lebih banyak' : 'fisik lebih sedikit') + ')</span>';
+}
+
+/** Ringkasan stok sistem / stok fisik / selisih untuk popup Setujui & Tolak. */
+function opnameInfoPersetujuan(p) {
+  return '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0 8px;text-align:center">' +
+      '<div><span class="sub" style="display:block">Stok sistem saat ini</span><strong style="display:block;font-size:20px">' + angka(p.Stok_Sistem) + '</strong></div>' +
+      '<div><span class="sub" style="display:block">Stok fisik dihitung</span><strong style="display:block;font-size:20px">' + angka(p.Stok_Fisik) + '</strong></div>' +
+      '<div><span class="sub" style="display:block">Selisih</span><strong style="display:block;font-size:20px">' + opnameSelisihTeks(p.Selisih) + '</strong></div>' +
+    '</div>' +
+    '<p style="margin:0 0 8px">' + opnameSelisihBadge(p.Selisih) + '</p>';
+}
 
 function opnameKey(r) { return String(r.Kode_Obat || '') + '|' + String(r.Kode_Batch || ''); }
 function opnameIsCounted(r) { return r._fisik !== undefined && r._fisik !== null && r._fisik !== ''; }
@@ -1199,13 +1248,20 @@ function renderOpnameApproval() {
   var kartu = document.getElementById('opApprovalCard'), tb = document.getElementById('opApproval');
   if (!kartu || !tb) return;
   var tunggu = OPNAME_RIWAYAT.filter(function (r) { return String(r.Status || '') === 'MENUNGGU'; });
-  kartu.hidden = !tunggu.length;
-  if (!tunggu.length) { tb.innerHTML = ''; return; }
+  kartu.hidden = false;
   var info = document.getElementById('opApprovalInfo');
   if (info) info.textContent = angka(tunggu.length) + ' usulan SO menunggu keputusan Owner.';
+  if (!tunggu.length) {
+    tb.innerHTML = '<tr><td colspan="9" class="empty">Tidak ada usulan SO yang menunggu persetujuan.</td></tr>';
+    tb.onclick = null;
+    return;
+  }
   tb.innerHTML = tunggu.map(function (r) {
     return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td><strong>' + esc(r.Kode_Obat) + '</strong></td><td>' + esc(r.Kode_Batch) + '</td>' +
-      '<td class="c num">' + angka(r.Stok_Fisik) + '</td><td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td>' +
+      '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' +
+      '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
+      '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' +
+      '<td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td>' +
       '<td class="c" style="white-space:nowrap"><button class="btn btn-sm btn-primary" data-op-setujui="' + esc(r.ID) + '">Setujui</button> ' +
       '<button class="btn btn-sm btn-danger" data-op-tolak="' + esc(r.ID) + '">Tolak</button></td></tr>';
   }).join('');
@@ -1217,40 +1273,62 @@ function renderOpnameApproval() {
   };
 }
 function setujuiOpname(id) {
-  var r = OPNAME_RIWAYAT.find(function (x) { return String(x.ID) === String(id); }) || {};
-  modalBuka('Setujui hasil SO',
-    '<p class="op-review-lead">Setujui hasil hitung fisik <strong>' + esc(r.Kode_Obat || '') + '</strong> batch <strong>' + esc(r.Kode_Batch || '') + '</strong> — <strong>' + angka(r.Stok_Fisik || 0) + '</strong> unit?</p>' +
-    '<p class="sub">Stok batch akan diset ke angka fisik tersebut dan tercatat atas nama Anda sebagai penyetuju. Diajukan oleh ' + esc(r.Petugas || '-') + ' · ' + esc(r.Keterangan || 'tanpa keterangan') + '.</p>',
-    [{ label: 'Batal', aksi: modalTutup }, { label: 'Setujui', kelas: 'btn-primary', aksi: function () {
-      var t = this; t.disabled = true; t.textContent = 'Menyetujui…';
-      api('opname.setujui', { ID: id }).then(function () {
-        modalTutup(); toast('SO disetujui; stok batch diperbarui.'); muatRiwayatOpname();
-      }).catch(function (e) { t.disabled = false; t.textContent = 'Setujui'; toast(e.message, true); });
-    } }]);
+  // Ambil selisih terkini dulu (stok sistem bisa berubah sejak usulan dibuat).
+  modalBuka('Setujui hasil SO', '<p class="kpi-sub">Memeriksa selisih terhadap stok terbaru…</p>', [{ label: 'Tutup', aksi: modalTutup }]);
+  api('opname.pratinjau', { ID: id }).then(function (p) {
+    var sel = Number(p.Selisih), tanpaSelisih = sel === 0;
+    modalBuka('Setujui hasil SO',
+      '<p class="op-review-lead">Setujui hasil hitung fisik <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(p.Kode_Batch || '') + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
+      opnameInfoPersetujuan(p) +
+      '<p class="sub">' + (tanpaSelisih
+        ? 'Stok fisik sama dengan stok sistem — menyetujui tidak mengubah jumlah stok. '
+        : 'Stok batch akan diset ke angka fisik tersebut (selisih ' + (sel > 0 ? '+' : '') + angka(sel) + ' unit). ') +
+        'Tercatat atas nama Anda sebagai penyetuju. Diajukan oleh ' + esc(p.Petugas || '-') + ' · ' + esc(p.Keterangan || 'tanpa keterangan') + '.</p>',
+      [{ label: 'Batal', aksi: modalTutup }, { label: 'Setujui', kelas: 'btn-primary', aksi: function () {
+        var t = this; t.disabled = true; t.textContent = 'Menyetujui…';
+        api('opname.setujui', { ID: id }).then(function () {
+          modalTutup(); toast('SO disetujui; stok batch diperbarui.'); muatRiwayatOpname();
+        }).catch(function (e) { t.disabled = false; t.textContent = 'Setujui'; toast(e.message, true); });
+      } }]);
+  }).catch(function (e) {
+    modalBuka('Setujui hasil SO', '<p class="kpi-sub">' + esc(e.message) + '</p>', [{ label: 'Tutup', aksi: modalTutup }]);
+  });
 }
 function tolakOpname(id) {
-  var r = OPNAME_RIWAYAT.find(function (x) { return String(x.ID) === String(id); }) || {};
-  modalBuka('Tolak hasil SO',
-    '<p class="op-review-lead">Tolak usulan SO <strong>' + esc(r.Kode_Obat || '') + '</strong> batch <strong>' + esc(r.Kode_Batch || '') + '</strong> — <strong>' + angka(r.Stok_Fisik || 0) + '</strong> unit?</p>' +
-    '<p class="sub">Stok tidak berubah bila usulan ditolak. Diajukan oleh ' + esc(r.Petugas || '-') + '.</p>' +
-    '<label class="field"><span>Alasan penolakan (opsional)</span><input id="opTolakAlasan" class="inp" placeholder="cth: hitung ulang, angka tidak wajar"></label>',
-    [{ label: 'Batal', aksi: modalTutup }, { label: 'Tolak', kelas: 'btn-danger', aksi: function () {
-      var t = this; t.disabled = true; t.textContent = 'Menolak…';
-      api('opname.tolak', { ID: id, Alasan: val('opTolakAlasan') }).then(function () {
-        modalTutup(); toast('Usulan SO ditolak; stok tidak berubah.'); muatRiwayatOpname();
-      }).catch(function (e) { t.disabled = false; t.textContent = 'Tolak'; toast(e.message, true); });
-    } }]);
+  modalBuka('Tolak hasil SO', '<p class="kpi-sub">Memeriksa selisih terhadap stok terbaru…</p>', [{ label: 'Tutup', aksi: modalTutup }]);
+  api('opname.pratinjau', { ID: id }).then(function (p) {
+    modalBuka('Tolak hasil SO',
+      '<p class="op-review-lead">Tolak usulan SO <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(p.Kode_Batch || '') + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
+      opnameInfoPersetujuan(p) +
+      '<p class="sub">Stok tidak berubah bila usulan ditolak. Diajukan oleh ' + esc(p.Petugas || '-') + ' · ' + esc(p.Keterangan || 'tanpa keterangan') + '.</p>' +
+      '<label class="field"><span>Alasan penolakan (opsional)</span><input id="opTolakAlasan" class="inp" placeholder="cth: hitung ulang, angka tidak wajar"></label>',
+      [{ label: 'Batal', aksi: modalTutup }, { label: 'Tolak', kelas: 'btn-danger', aksi: function () {
+        var t = this; t.disabled = true; t.textContent = 'Menolak…';
+        api('opname.tolak', { ID: id, Alasan: val('opTolakAlasan') }).then(function () {
+          modalTutup(); toast('Usulan SO ditolak; stok tidak berubah.'); muatRiwayatOpname();
+        }).catch(function (e) { t.disabled = false; t.textContent = 'Tolak'; toast(e.message, true); });
+      } }]);
+  }).catch(function (e) {
+    modalBuka('Tolak hasil SO', '<p class="kpi-sub">' + esc(e.message) + '</p>', [{ label: 'Tutup', aksi: modalTutup }]);
+  });
 }
 function muatRiwayatOpname() {
   var tb = document.getElementById('opHistory'); if (!tb) return;
-  tb.innerHTML = tabelKosong('Memuat riwayat…', 7);
+  // Tampilan Owner (penyetuju) menyertakan stok sistem & selisih; Kasir/Apoteker
+  // tetap buta (API tidak mengirim kolom itu untuk mereka).
+  var owner = bolehEditStok(), kolom = owner ? 9 : 7;
+  tb.innerHTML = tabelKosong('Memuat riwayat…', kolom);
   api('opname.list', {}).then(function (rows) {
     OPNAME_RIWAYAT = rows || [];
     renderOpnameApproval();
     tb.innerHTML = OPNAME_RIWAYAT.length ? OPNAME_RIWAYAT.map(function (r) {
-      return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + esc(r.Kode_Obat) + '</td><td>' + esc(r.Kode_Batch) + '</td><td class="c num">' + angka(r.Stok_Fisik) + '</td><td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td><td>' + opnameStatusBadge(r) + '</td></tr>';
-    }).join('') : tabelKosong('Belum ada riwayat hitung fisik.', 7);
-  }).catch(function (e) { tb.innerHTML = '<tr><td colspan="7" class="empty">' + esc(e.message) + '</td></tr>'; });
+      return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + esc(r.Kode_Obat) + '</td><td>' + esc(r.Kode_Batch) + '</td>' +
+        (owner ? '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' : '') +
+        '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
+        (owner ? '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' : '') +
+        '<td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td><td>' + opnameStatusBadge(r) + '</td></tr>';
+    }).join('') : tabelKosong('Belum ada riwayat hitung fisik.', kolom);
+  }).catch(function (e) { tb.innerHTML = '<tr><td colspan="' + kolom + '" class="empty">' + esc(e.message) + '</td></tr>'; });
 }
 
 /* --------------------------------------------------- Log Aktivitas ------
