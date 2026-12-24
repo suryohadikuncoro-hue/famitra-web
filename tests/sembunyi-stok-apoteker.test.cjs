@@ -70,17 +70,23 @@ test('header Master Barang: kolom Stok hanya dirender untuk Owner', () => {
   }
 });
 
-test('header Stok & Batch: kolom Stok hanya dirender untuk Owner, kontrol filter tetap ada', () => {
+test('header Stok & Batch: kolom Stok hanya untuk Owner; kontrol berbasis stok disembunyikan dari non-Owner', () => {
   const owner = renderLayar('Owner', 'VIEWS.stok.render(document.getElementById("app"))');
   assert.match(owner, /<th class="c">Stok<\/th>/, 'Owner melihat kolom Stok');
+  assert.match(owner, /<option value="stok_asc">Stok paling sedikit<\/option>/, 'Owner melihat urutan stok');
+  assert.match(owner, /id="stStatus" class="inp st-filter-select" aria-label="Filter status stok">/, 'Owner: filter status stok tampil');
+  assert.match(owner, /<input id="stKosong" type="checkbox" checked/, 'Owner: centang Sembunyikan stok kosong tampil');
   for (const role of ROLES_NON_OWNER) {
     const html = renderLayar(role, 'VIEWS.stok.render(document.getElementById("app"))');
     assert.doesNotMatch(html, /<th class="c">Stok<\/th>/, role + ' tidak melihat kolom Stok');
-    // Kontrol berbasis stok dibiarkan apa adanya sesuai keputusan pemilik.
-    assert.match(html, /id="stKosong"/, role + ': centang Sembunyikan stok kosong tetap ada');
-    assert.match(html, /id="stStatus"/, role + ': filter status stok tetap ada');
-    assert.match(html, /<option value="stok_asc">/, role + ': urutan stok tetap ada');
-    assert.match(html, /id="stKritis"/, role + ': filter segera kedaluwarsa tetap ada');
+    // Keputusan 24 Des: Apoteker/Kasir buta stok di Stok & Batch → kontrol
+    // berbasis stok disembunyikan (bukan dihapus dari DOM agar pengikatan aman).
+    assert.match(html, /id="stStatus" class="inp st-filter-select" aria-label="Filter status stok" style="display:none">/, role + ': filter status stok disembunyikan');
+    assert.doesNotMatch(html, /<option value="stok_asc">|<option value="stok_desc">/, role + ': opsi urutan stok tidak ada');
+    assert.match(html, /<option value="margin_asc">Margin terendah<\/option>/, role + ': urutan margin tetap ada');
+    assert.match(html, /style="cursor:pointer;display:none"><input id="stKritis"/, role + ': Segera kedaluwarsa disembunyikan');
+    assert.match(html, /style="cursor:pointer;display:none" title="Baris dengan stok 0 tidak ditampilkan"><input id="stKosong"/, role + ': Sembunyikan stok kosong disembunyikan');
+    assert.match(html, /id="stTinjau"/, role + ': filter Perlu ditinjau tetap ada');
   }
 });
 

@@ -91,7 +91,7 @@ test('tampilan SO tidak memuat kolom, KPI, filter, atau urutan berbasis stok sis
 test('riwayat SO hanya menampilkan fisik, tanpa sistem & selisih', () => {
   const riwayat = bagianOpname.slice(bagianOpname.indexOf('<div class="card op-history">'));
   const thead = riwayat.slice(0, riwayat.indexOf('</thead>'));
-  assert.match(thead, /<th>Tanggal<\/th><th>Obat<\/th><th>Batch<\/th><th class="c">Fisik<\/th><th>Keterangan<\/th><th>Petugas<\/th>/);
+  assert.match(thead, /<th>Tanggal<\/th><th>Obat<\/th><th>Batch<\/th><th class="c">Fisik<\/th><th>Keterangan<\/th><th>Petugas<\/th><th>Status<\/th>/);
   assert.doesNotMatch(thead, /Sistem|Selisih/);
 });
 
