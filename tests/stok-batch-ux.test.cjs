@@ -37,8 +37,10 @@ function jalankanFormBatch(s, produk, opsi) {
       state.api.push({ nama: nama, isi: isi });
       return { then: function () { return { catch: function () {} }; } };
     },
+    SESSION: { user: { role: 'Owner' } },
     Number: Number, String: String, Math: Math
   });
+  vm.runInContext(sumberFungsi('bolehEditStok'), context);
   vm.runInContext(sumberFungsi('formBatch'), context);
   context.formBatch(s, produk);
   return state;
@@ -54,7 +56,7 @@ function simpanFormBatch(state) {
 
 /** Fungsi global Stok & Batch yang ikut dijalankan di vm (perilaku nyata, bukan tiruan). */
 const FUNGSI_STOK = [
-  'muatStok', 'gambarPagerStok', 'marginStok', 'marginStokChip', 'marginStokCell', 'marginTinjauStok',
+  'bolehEditStok', 'muatStok', 'gambarPagerStok', 'marginStok', 'marginStokChip', 'marginStokCell', 'marginTinjauStok',
   'tipePerluTinjauStok', 'perluTinjauStok', 'ambangTinjauBawaan', 'ambangTinjauStok', 'ambangTinjauSatu',
   'tinjauStokBadge', 'pesanKosongStok'
 ];
@@ -129,6 +131,7 @@ function jalankanMuatStokLengkap(rows, opsi) {
     tabelKosong: function (pesan, kolom) {
       return '<tr><td colspan="' + (kolom || 8) + '" class="empty">' + pesan + '</td></tr>';
     },
+    SESSION: { user: { role: 'Owner' } },
     isFinite: isFinite, Number: Number, String: String, Math: Math
   });
   for (const nama of FUNGSI_STOK) vm.runInContext(sumberFungsiAman(nama), context);

@@ -88,7 +88,11 @@ var PERM = {
   "barang.aktifkan": ["Owner", "Apoteker"],
   "barang.hapusPermanen": ["Owner", "Apoteker"],
   "stok.list": ["Owner", "Apoteker"],
-  "stok.simpanBatch": ["Owner", "Apoteker"],
+  // Edit stok langsung (Ubah batch di Stok & Batch, dan Ubah stok di Master
+  // Barang) khusus Owner. Stok Opname tetap boleh untuk semua role karena
+  // hanya menghitung fisik tanpa melihat stok sistem.
+  "stok.simpanBatch": ["Owner"],
+  "stok.ubah": ["Owner"],
   "opname.kandidat": ["Owner", "Apoteker", "Kasir"],
   "opname.list": ["Owner", "Apoteker", "Kasir"],
   "opname.simpan": ["Owner", "Apoteker", "Kasir"],
@@ -1429,6 +1433,9 @@ async function action(name, data, s) {
     // Stok sistem & selisih tidak dikirim ke role mana pun selama SO buta.
     return (await r.json()).map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas }));
   }
+  // stok.ubah (Ubah stok di Master Barang) khusus Owner dan memakai jalur
+  // pencatatan yang sama dengan opname.simpan supaya koreksi tetap masuk riwayat.
+  if (name === "stok.ubah") return action("opname.simpan", data, s);
   if (name === "opname.simpan") {
     const cabang = cabangSesi(s);
     const kodeObat = String(data.Kode_Obat || "").trim().toUpperCase();
