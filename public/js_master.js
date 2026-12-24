@@ -13,7 +13,8 @@ VIEWS.barang = {
       // Di HP daftar tampil sebagai kartu (#bgKartu); tabel disembunyikan.
       '<div id="bgKartu" class="m-list hanya-hp"></div>' +
       '<div class="table-wrap bg-table-wrap hanya-desktop"><table class="bg-table" data-tk-off="1"><thead><tr>' +
-        '<th>Kode</th><th>Nama obat</th><th>Kategori</th><th class="c">Stok</th>' +
+        // Kolom jumlah stok khusus Owner; Apoteker/Kasir tidak melihat jumlah stok.
+        '<th>Kode</th><th>Nama obat</th><th>Kategori</th>' + (bolehEditStok() ? '<th class="c">Stok</th>' : '') +
         '<th class="r" title="Modal dari pembelian terakhir, sudah termasuk PPN dan sudah dikurangi diskon pembelian.">Modal terakhir</th><th class="r">Jual umum</th><th class="r">Jual nakes</th>' +
         '<th class="r">Apotek lain</th><th class="c">PPN</th><th></th>' +
       '</tr></thead><tbody id="bgBody"></tbody></table></div>' +
@@ -37,15 +38,17 @@ function muatBarang(hal) {
   if (hal) BARANG_HAL = hal;
   var tb = document.getElementById('bgBody');
   if (!tb) return;
-  tb.innerHTML = '<tr><td colspan="10" class="empty">Memuat…</td></tr>';
+  // Jumlah stok dan tombol Ubah stok hanya untuk Owner.
+  var bolehStok = bolehEditStok();
+  tb.innerHTML = bolehStok
+    ? '<tr><td colspan="10" class="empty">Memuat…</td></tr>'
+    : '<tr><td colspan="9" class="empty">Memuat…</td></tr>';
   api('barang.list', { q: val('bgCari'), halaman: BARANG_HAL, per_halaman: 100 }).then(function (res) {
     // Halaman di luar jangkauan (mis. setelah pencarian) → kembali ke halaman terakhir.
     if (!res.rows.length && res.total > 0 && BARANG_HAL > res.jumlah_halaman) {
       muatBarang(res.jumlah_halaman); return;
     }
     var rows = res.rows;
-    // Tombol Ubah stok hanya untuk Owner; role lain hanya melihat angka stok.
-    var bolehStok = bolehEditStok();
     gambarPagerBarang(res);
     var kartu = document.getElementById('bgKartu');
     if (kartu) {
@@ -53,10 +56,10 @@ function muatBarang(hal) {
         var habis = b.stok <= 0, menipis = !habis && b.stok <= b.Stok_Min;
         var tint = b.Aktif === 'TIDAK' ? 'mati' : (habis ? 'bad' : (menipis ? 'warn' : 'ok'));
         var kelasStok = habis ? 'chip-bad' : (menipis ? 'chip-warn' : 'chip-ok');
-        var teksStok = (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + (bolehStok ? ' ✎' : '');
+        var teksStok = (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + ' ✎';
         var chipStok = bolehStok
           ? '<button type="button" class="chip ' + kelasStok + '" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">' + teksStok + '</button>'
-          : '<span class="chip ' + kelasStok + '">' + teksStok + '</span>';
+          : '';
         return '<div class="m-kartu' + (b.Aktif === 'TIDAK' ? ' nonaktif' : '') + '" role="button" tabindex="0" data-edit=\'' + esc(JSON.stringify(b)) + '\'>' +
           '<span class="m-av ' + tint + '">' + esc(String(b.Nama_Obat || '?').charAt(0).toUpperCase()) + '</span>' +
           '<div class="m-nm"><b>' + esc(b.Nama_Obat) + '</b><small>' + esc(b.Kode_Obat) + (b.Kategori ? ' · ' + esc(b.Kategori) : '') + '</small></div>' +
@@ -69,7 +72,7 @@ function muatBarang(hal) {
         if (ed) formBarang(JSON.parse(ed.dataset.edit));
       };
     }
-    if (!rows.length) { tb.innerHTML = tabelKosong('Belum ada barang. Tambahkan lewat tombol di atas.', 10); return; }
+    if (!rows.length) { tb.innerHTML = tabelKosong('Belum ada barang. Tambahkan lewat tombol di atas.', bolehStok ? 10 : 9); return; }
     tb.innerHTML = rows.map(function (b) {
       var stokKelas = b.stok <= b.Stok_Min ? 'chip-bad' : 'chip-ok';
       return '<tr' + (b.Aktif === 'TIDAK' ? ' style="opacity:.5"' : '') + '>' +
@@ -77,8 +80,8 @@ function muatBarang(hal) {
         '<td><strong>' + esc(b.Nama_Obat) + '</strong>' +
           (b.Barcode ? '<div class="cart-line-meta">' + esc(b.Barcode) + '</div>' : '') + '</td>' +
         '<td>' + esc(b.Kategori) + '</td>' +
-        '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span>' +
-          (bolehStok ? ' <button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button>' : '') + '</td>' +
+        (bolehStok ? '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span>' +
+          ' <button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button></td>' : '') +
         '<td class="r num">' + (b.Harga_Modal == null ? '—' : rupiah(b.Harga_Modal)) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Jual_Umum) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Khusus) + '</td>' +
@@ -99,7 +102,9 @@ function muatBarang(hal) {
       if (hp) { var row = rows.find(function (x) { return x.Kode_Obat === hp.dataset.hapus; }); konfirmasiNonaktif(hp.dataset.hapus, row && row.Nama_Obat); }
     };
   }).catch(function (e) {
-    tb.innerHTML = '<tr><td colspan="10" class="empty">' + esc(e.message) + '</td></tr>';
+    tb.innerHTML = bolehStok
+      ? '<tr><td colspan="10" class="empty">' + esc(e.message) + '</td></tr>'
+      : '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>';
   });
 }
 
@@ -658,7 +663,9 @@ VIEWS.stok = {
       '<div class="st-legend" aria-label="Keterangan margin"><span><i class="st-dot st-dot-ok"></i>Margin tersedia</span><span><i class="st-dot st-dot-bad"></i>Margin negatif</span><span><i class="st-dot st-dot-muted"></i>Belum tersedia</span></div>' +
       '<div class="table-wrap"><table data-tk="1" data-stok-table="1"><thead><tr>' +
         '<th>Obat</th><th>Kode batch / supplier</th><th>Kedaluwarsa</th><th>Sisa waktu</th>' +
-        '<th class="c">Stok</th><th class="r" title="Biaya modal efektif untuk batch ini setelah PPN dan diskon">Modal efektif batch</th><th class="r" title="(Harga jual SKU − modal batch) ÷ harga jual SKU">Margin batch</th><th></th>' +
+        // Kolom jumlah stok khusus Owner; Apoteker/Kasir tidak melihat jumlah stok.
+        (bolehEditStok() ? '<th class="c">Stok</th>' : '') +
+        '<th class="r" title="Biaya modal efektif untuk batch ini setelah PPN dan diskon">Modal efektif batch</th><th class="r" title="(Harga jual SKU − modal batch) ÷ harga jual SKU">Margin batch</th><th></th>' +
       '</tr></thead><tbody id="stBody"></tbody></table></div><div id="stPager" class="pager"></div></div>';
 
     var tombolTambah = document.getElementById('stTambah');
@@ -697,7 +704,11 @@ function muatStok(offset) {
     : sort === 'nama' && status === 'semua' && !document.getElementById('stKritis').checked
       ? 'Semua barang master cabang ini ditampilkan; barang tanpa batch memiliki stok 0.'
       : 'Filter dan urutan diterapkan pada seluruh hasil batch, bukan hanya halaman yang terlihat.';
-  tb.innerHTML = '<tr><td colspan="9" class="empty">Memuat…</td></tr>';
+  // Jumlah stok hanya ditampilkan untuk Owner; kolom stok tidak dirender untuk role lain.
+  var bolehStok = bolehEditStok();
+  tb.innerHTML = bolehStok
+    ? '<tr><td colspan="9" class="empty">Memuat…</td></tr>'
+    : '<tr><td colspan="8" class="empty">Memuat…</td></tr>';
   var permintaanStok = { q: val('stCari'), jenis: val('stCariJenis') || 'barang', kritis: document.getElementById('stKritis').checked, status: status, sort: sort, limit: STOK_LIMIT, offset: STOK_OFFSET };
   if (sort === 'margin_asc') {
     permintaanStok.sembunyikan_kosong = document.getElementById('stKosong').checked;
@@ -727,7 +738,7 @@ function muatStok(offset) {
           muatStok(Number(res.next_offset || STOK_OFFSET + STOK_LIMIT)); return;
         }
         gambarPagerStok(res, tersembunyi, true, tersembunyiTinjau, tinjauAktif);
-        tb.innerHTML = tabelKosong(pesanKosongStok(tersembunyi, tersembunyiTinjau), 9);
+        tb.innerHTML = tabelKosong(pesanKosongStok(tersembunyi, tersembunyiTinjau), bolehStok ? 9 : 8);
         return;
       }
       gambarPagerStok(res, tersembunyi, false, tersembunyiTinjau, tinjauAktif);
@@ -741,7 +752,7 @@ function muatStok(offset) {
             : '<strong class="st-batch-code">' + esc(s.Kode_Batch) + '</strong><div class="cart-line-meta">Supplier: ' + esc(s.Supplier || 'Supplier belum tercatat') + '</div>') + '</td>' +
           '<td data-label="Kedaluwarsa">' + (belumAdaBatch ? '—' : tglIndo(s.Expired_Date)) + '</td>' +
           '<td data-label="Sisa waktu">' + (belumAdaBatch ? '—' : chipExpired(s.sisa_hari, s.Expired_Date)) + '</td>' +
-          '<td data-label="Stok" class="c num">' + angka(s.Stok_Real || 0) + '</td>' +
+          (bolehStok ? '<td data-label="Stok" class="c num">' + angka(s.Stok_Real || 0) + '</td>' : '') +
           '<td data-label="Modal efektif" class="r num">' + (belumAdaBatch || s.Harga_Modal_Batch == null ? '—' : rupiah(s.Harga_Modal_Batch)) + '</td>' +
           '<td data-label="Margin batch" class="r num">' + marginStokCell(s) + tinjauStokBadge(s, tinjauAktif, ambangTinjau) + '</td>' +
           '<td class="c tk-aksi">' + (!bolehEditStok() ? '' : (belumAdaBatch
@@ -760,7 +771,9 @@ function muatStok(offset) {
         if (b) formBatch(JSON.parse(b.dataset.batch));
       };
     }).catch(function (e) {
-      tb.innerHTML = '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>';
+      tb.innerHTML = bolehStok
+        ? '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>'
+        : '<tr><td colspan="8" class="empty">' + esc(e.message) + '</td></tr>';
     });
 }
 
