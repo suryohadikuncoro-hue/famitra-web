@@ -3,6 +3,22 @@
 var SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 var SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_SERVICE_KEY");
 var headers = { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" };
+// Konteks audit: header ini diteruskan PostgREST ke trigger public.catat_log_audit()
+// (migrasi 20261224020000_log_audit_stok.sql) supaya log_audit tahu siapa pelakunya,
+// lewat jalur mana, referensinya, dan alasannya. Teks di-base64 agar aman sebagai
+// nilai header HTTP (tanpa karakter non-ASCII / baris baru).
+var b64 = (teks) => {
+  const bytes = new TextEncoder().encode(String(teks == null ? "" : teks));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+var ctxHdr = (s, sumber, ref, alasan) => ({
+  "x-famitra-user": b64(s && s.username || ""),
+  "x-famitra-sumber": String(sumber || ""),
+  "x-famitra-ref": b64(ref || ""),
+  "x-famitra-alasan": b64(alasan || "")
+});
 var json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Content-Type": "application/json" } });
 var db = async (table, query = "", init = {}) => fetch(`${SUPABASE_URL}/rest/v1/${table}${query}`, { ...init, headers: { ...headers, ...init.headers || {} } });
 var sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))).map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -99,6 +115,8 @@ var PERM = {
   // SO dari Kasir/Apoteker berstatus usulan; hanya Owner yang menyetujui/menolak.
   "opname.setujui": ["Owner"],
   "opname.tolak": ["Owner"],
+  // Log audit perubahan stok & master barang (tabel public.log_audit) khusus Owner.
+  "log.list": ["Owner"],
   "crm.list": ["Owner", "Apoteker"],
   "crm.simpan": ["Owner", "Apoteker"],
   "refill.list": ["Owner", "Apoteker"],
@@ -219,7 +237,7 @@ async function login(username, password, roleDipilih) {
   return { ok: true, data: { token, user } };
 }
 var menus = {
-  Owner: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "marketing", label: "Marketing" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "laporan", label: "Laporan Laba Rugi" }, { id: "retur", label: "Retur" }, { id: "user", label: "Manajemen User" }],
+  Owner: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "marketing", label: "Marketing" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "laporan", label: "Laporan Laba Rugi" }, { id: "retur", label: "Retur" }, { id: "log", label: "Log Aktivitas" }, { id: "user", label: "Manajemen User" }],
   Apoteker: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "barang", label: "Master Barang" }, { id: "stok", label: "Stok & Batch" }, { id: "beli", label: "Pembelian" }, { id: "crm", label: "Pelanggan" }, { id: "opname", label: "Stok Opname" }, { id: "retur", label: "Retur" }],
   Kasir: [{ id: "dashboard", label: "Dashboard" }, { id: "pos", label: "Kasir / POS" }, { id: "biaya", label: "Biaya Operasional" }, { id: "opname", label: "Stok Opname" }, { id: "retur", label: "Retur" }]
 };
@@ -740,12 +758,17 @@ async function action(name, data, s) {
     if (!master) throw new Error("Kode obat tidak ditemukan di Master Barang. Gunakan kode obat yang terdaftar.");
     const cab = await one("master_cabang", `?kode_cabang=eq.${encodeURIComponent(cabang)}&select=kode_cabang`);
     if (!cab) throw new Error("Kode cabang sesi tidak ditemukan.");
-    const existing = data.ID_Batch ? await one("stok_batch", `?id_batch=eq.${encodeURIComponent(data.ID_Batch)}&cabang_id=eq.${encodeURIComponent(cabang)}&select=id_batch,kode_obat,kode_batch`) : null;
+    const existing = data.ID_Batch ? await one("stok_batch", `?id_batch=eq.${encodeURIComponent(data.ID_Batch)}&cabang_id=eq.${encodeURIComponent(cabang)}&select=id_batch,kode_obat,kode_batch,stok_real`) : null;
     if (data.ID_Batch && !existing) throw new Error("Batch yang akan diubah tidak ditemukan atau bukan milik cabang ini.");
     const duplicate = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}&select=id_batch,cabang_id`);
     if (duplicate && duplicate.id_batch !== data.ID_Batch) throw new Error("Kode obat dan kode batch tersebut sudah digunakan.");
+    // Perubahan angka stok lewat form batch wajib beralasan; alasannya ikut
+    // tercatat di log_audit lewat header x-famitra-alasan.
+    const stokLama = existing ? Number(existing.stok_real || 0) : 0;
+    const keterangan = String(data.Keterangan || "").trim();
+    if (stok !== stokLama && !keterangan) throw new Error("Alasan perubahan stok wajib diisi.");
     const p = { cabang_id: cabang, id_batch: data.ID_Batch || `BT-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`, kode_obat: kodeObat, kode_batch: kodeBatch, expired_date: expired, stok_real: stok, harga_modal_batch: modal };
-    const r = await db("stok_batch", "", { method: "POST", headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(p) });
+    const r = await db("stok_batch", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "FORM_BATCH", existing ? `Ubah batch ${kodeBatch}` : `Tambah batch ${kodeBatch}`, keterangan), Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(p) });
     if (!r.ok) {
       const detail = await r.text();
       throw new Error(`Gagal menyimpan batch: ${detail}`);
@@ -764,18 +787,18 @@ async function action(name, data, s) {
     const p = baru ? { ...dasar, aktif: "YA" }
       : (data.Aktif === "YA" || data.Aktif === "TIDAK") ? { ...dasar, aktif: data.Aktif }
       : dasar;
-    const r = await db("master_barang", baru ? "" : `?kode_obat=eq.${encodeURIComponent(p.kode_obat)}&cabang_id=eq.${encodeURIComponent(cabang)}`, { method: baru ? "POST" : "PATCH", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify(p) });
+    const r = await db("master_barang", baru ? "" : `?kode_obat=eq.${encodeURIComponent(p.kode_obat)}&cabang_id=eq.${encodeURIComponent(cabang)}`, { method: baru ? "POST" : "PATCH", headers: { ...headers, ...ctxHdr(s, "MASTER_BARANG", p.kode_obat, baru ? "Tambah barang" : "Ubah barang"), Prefer: "return=minimal" }, body: JSON.stringify(p) });
     if (!r.ok) throw new Error(await r.text());
     return true;
   }
   if (name === "barang.hapus") {
-    const r = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}`, { method: "PATCH", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ aktif: "TIDAK", updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
+    const r = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}`, { method: "PATCH", headers: { ...headers, ...ctxHdr(s, "MASTER_BARANG", data.Kode_Obat, "Nonaktifkan barang"), Prefer: "return=minimal" }, body: JSON.stringify({ aktif: "TIDAK", updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
     if (!r.ok) throw new Error(await r.text());
     return true;
   }
   if (name === "barang.aktifkan") {
     // Kebalikan dari barang.hapus: mengembalikan barang nonaktif ke katalog POS.
-    const r = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}`, { method: "PATCH", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ aktif: "YA", updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
+    const r = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cabangSesi(s))}&kode_obat=eq.${encodeURIComponent(data.Kode_Obat)}`, { method: "PATCH", headers: { ...headers, ...ctxHdr(s, "MASTER_BARANG", data.Kode_Obat, "Aktifkan barang"), Prefer: "return=minimal" }, body: JSON.stringify({ aktif: "YA", updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
     if (!r.ok) throw new Error(await r.text());
     return true;
   }
@@ -822,10 +845,10 @@ async function action(name, data, s) {
 
     // Batch bersaldo nol ikut dibersihkan supaya foreign key ke master_barang
     // tidak menghalangi penghapusan.
-    const hapusBatch = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cab)}&kode_obat=eq.${encodeURIComponent(kode)}`, { method: "DELETE", headers: { ...headers, Prefer: "return=minimal" } });
+    const hapusBatch = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cab)}&kode_obat=eq.${encodeURIComponent(kode)}`, { method: "DELETE", headers: { ...headers, ...ctxHdr(s, "HAPUS_PERMANEN", kode, "Hapus permanen barang"), Prefer: "return=minimal" } });
     if (!hapusBatch.ok) throw new Error(await hapusBatch.text());
 
-    const hapus = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cab)}&kode_obat=eq.${encodeURIComponent(kode)}`, { method: "DELETE", headers: { ...headers, Prefer: "return=minimal" } });
+    const hapus = await db("master_barang", `?cabang_id=eq.${encodeURIComponent(cab)}&kode_obat=eq.${encodeURIComponent(kode)}`, { method: "DELETE", headers: { ...headers, ...ctxHdr(s, "HAPUS_PERMANEN", kode, "Hapus permanen barang"), Prefer: "return=minimal" } });
     if (!hapus.ok) throw new Error(await hapus.text());
     return { Kode_Obat: kode, Nama_Obat: master.nama_obat };
   }
@@ -879,7 +902,7 @@ async function action(name, data, s) {
     });
   }
   if (name === "pos.simpanTransaksi") {
-    const r = await db("rpc/pos_checkout", "", { method: "POST", headers: { ...headers }, body: JSON.stringify({ p_username: s.username, p_nomor_wa: data.nomor_wa || "", p_nama_pelanggan: data.nama_pelanggan || "Umum", p_tipe_customer: data.tipe_customer || "Umum", p_items: data.items || [], p_cabang_id: cabangSesi(s), p_diskon: data.diskon || 0, p_bayar: data.bayar || 0, p_reward_id: data.reward_id || null }) });
+    const r = await db("rpc/pos_checkout", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "PENJUALAN", "", "") }, body: JSON.stringify({ p_username: s.username, p_nomor_wa: data.nomor_wa || "", p_nama_pelanggan: data.nama_pelanggan || "Umum", p_tipe_customer: data.tipe_customer || "Umum", p_items: data.items || [], p_cabang_id: cabangSesi(s), p_diskon: data.diskon || 0, p_bayar: data.bayar || 0, p_reward_id: data.reward_id || null }) });
     if (!r.ok) {
       const text = await r.text();
       throw new Error(text || "Checkout gagal.");
@@ -924,7 +947,7 @@ async function action(name, data, s) {
     const body = edit
       ? { p_username: s.username, p_no_faktur: noSistem, p_no_faktur_supplier: data.No_Faktur, p_supplier: data.Supplier, p_kategori: data.Kategori, p_tanggal: data.Tanggal_Faktur, p_jatuh_tempo: data.Jatuh_Tempo || null, p_items: data.items || [], p_cabang_id: cabangSesi(s) }
       : { p_username: s.username, p_no_faktur_supplier: data.No_Faktur, p_supplier: data.Supplier, p_kategori: data.Kategori, p_tanggal: data.Tanggal_Faktur, p_jatuh_tempo: data.Jatuh_Tempo || null, p_items: data.items || [], p_cabang_id: cabangSesi(s) };
-    const r = await db(`rpc/${rpc}`, "", { method: "POST", headers: { ...headers }, body: JSON.stringify(body) });
+    const r = await db(`rpc/${rpc}`, "", { method: "POST", headers: { ...headers, ...ctxHdr(s, edit ? "EDIT_FAKTUR" : "PEMBELIAN", edit ? noSistem : data.No_Faktur, "") }, body: JSON.stringify(body) });
     if (!r.ok) {
       const text = await r.text();
       let detail = null;
@@ -998,7 +1021,7 @@ async function action(name, data, s) {
     const u = toPct(data.umum), n = toPct(data.nakes), m = toPct(data.mutasi), round = Number(data.pembulatan);
     for (const [v, label] of [[u,"Markup umum"],[n,"Markup nakes"],[m,"Markup mutasi"]]) if (v !== null && (!Number.isFinite(v) || v < 0 || v > 1000)) throw new Error(label + " harus 0 sampai 1000 persen.");
     if (![0,100,500,1000].includes(round)) throw new Error("Pembulatan tidak valid.");
-    const r = await db("rpc/harga_markup_terapkan", "", { method: "POST", headers: { ...headers }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_kode_obat: kode, p_tingkat: tingkat, p_markup_umum_persen: u, p_markup_nakes_persen: n, p_markup_mutasi_persen: m, p_pembulatan: round, p_sumber: data.sumber || "markup master" }) });
+    const r = await db("rpc/harga_markup_terapkan", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "MARKUP_HARGA", "", data.sumber || "markup master") }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_kode_obat: kode, p_tingkat: tingkat, p_markup_umum_persen: u, p_markup_nakes_persen: n, p_markup_mutasi_persen: m, p_pembulatan: round, p_sumber: data.sumber || "markup master" }) });
     if (!r.ok) throw new Error(await r.text());
     return await r.json();
   }
@@ -1068,7 +1091,7 @@ async function action(name, data, s) {
     const alasan = String(data.Alasan || "").trim();
     if (!no) throw new Error("Nomor faktur wajib diisi.");
     if (!alasan) throw new Error("Alasan pembatalan wajib diisi.");
-    const r = await db("rpc/purchase_cancel", "", { method: "POST", headers: { ...headers }, body: JSON.stringify({ p_username: s.username, p_no_faktur: no, p_alasan: alasan, p_cabang_id: cabangSesi(s) }) });
+    const r = await db("rpc/purchase_cancel", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "BATAL_FAKTUR", no, alasan) }, body: JSON.stringify({ p_username: s.username, p_no_faktur: no, p_alasan: alasan, p_cabang_id: cabangSesi(s) }) });
     if (!r.ok) {
       const text = await r.text();
       let detail = null;
@@ -1318,7 +1341,7 @@ async function action(name, data, s) {
     return out;
   }
   if (name === "retur.jualSimpan") {
-    const r = await db("rpc/retur_jual_simpan", "", { method: "POST", headers: { ...headers, Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_nota: data.No_Nota_Asal, p_alasan: data.Alasan, p_items: (data.items || []).map((i) => ({ kode_obat: i.Kode_Obat, kode_batch: i.Kode_Batch, qty: i.Qty, kondisi: i.Kondisi || "Baik" })) }) });
+    const r = await db("rpc/retur_jual_simpan", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "RETUR_JUAL", data.No_Nota_Asal, data.Alasan), Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_nota: data.No_Nota_Asal, p_alasan: data.Alasan, p_items: (data.items || []).map((i) => ({ kode_obat: i.Kode_Obat, kode_batch: i.Kode_Batch, qty: i.Qty, kondisi: i.Kondisi || "Baik" })) }) });
     if (!r.ok) throw new Error(await r.text());
     const x = await r.json();
     return Array.isArray(x) ? x[0] : x;
@@ -1399,7 +1422,7 @@ async function action(name, data, s) {
     return { faktur, retur: toRetur(await history.json()) };
   }
   if (name === "retur.beliSimpan") {
-    const r = await db("rpc/retur_beli_simpan", "", { method: "POST", headers: { ...headers, Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_faktur: data.No_Faktur_Asal, p_alasan: data.Alasan, p_items: (data.items || []).map((i) => ({ kode_obat: i.Kode_Obat, kode_batch: i.Kode_Batch, qty: i.Qty, kondisi: i.Kondisi || "Baik" })) }) });
+    const r = await db("rpc/retur_beli_simpan", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "RETUR_BELI", data.No_Faktur_Asal, data.Alasan), Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_faktur: data.No_Faktur_Asal, p_alasan: data.Alasan, p_items: (data.items || []).map((i) => ({ kode_obat: i.Kode_Obat, kode_batch: i.Kode_Batch, qty: i.Qty, kondisi: i.Kondisi || "Baik" })) }) });
     if (!r.ok) throw new Error(await r.text());
     const x = await r.json();
     return Array.isArray(x) ? x[0] : x;
@@ -1407,10 +1430,58 @@ async function action(name, data, s) {
   if (name === "retur.beliApprove") {
     if (s.role !== "Owner") throw new Error("Hanya Owner yang dapat menyetujui retur beli.");
     if (data.keputusan !== "APPROVE" && data.keputusan !== "SETUJU" && data.keputusan !== "REJECT" && data.keputusan !== "TOLAK") throw new Error("Keputusan approval tidak valid.");
-    const r = await db("rpc/retur_beli_approve", "", { method: "POST", headers: { ...headers, Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_retur: data.No_Retur, p_keputusan: data.keputusan === "APPROVE" || data.keputusan === "SETUJU" ? "APPROVE" : "REJECT" }) });
+    const r = await db("rpc/retur_beli_approve", "", { method: "POST", headers: { ...headers, ...ctxHdr(s, "RETUR_BELI", data.No_Retur, "Keputusan: " + data.keputusan), Prefer: "return=representation" }, body: JSON.stringify({ p_username: s.username, p_cabang_id: cabangSesi(s), p_no_retur: data.No_Retur, p_keputusan: data.keputusan === "APPROVE" || data.keputusan === "SETUJU" ? "APPROVE" : "REJECT" }) });
     if (!r.ok) throw new Error(await r.text());
     const x = await r.json();
     return Array.isArray(x) ? x[0] : x;
+  }
+  if (name === "log.list") {
+    // Riwayat perubahan stok & master barang (tabel public.log_audit, diisi
+    // trigger database). Hanya Owner (PERM), selalu dibatasi ke cabang sesi.
+    const cab = encodeURIComponent(cabangSesi(s));
+    const nLimit = Math.floor(Number(data.limit)), limit = Number.isFinite(nLimit) ? Math.max(1, Math.min(200, nLimit)) : 50;
+    const nOffset = Math.floor(Number(data.offset)), offset = Number.isFinite(nOffset) ? Math.max(0, Math.min(1000000, nOffset)) : 0;
+    let filter = `cabang_id=eq.${cab}`;
+    if (data.tabel === "stok_batch" || data.tabel === "master_barang") filter += `&tabel=eq.${data.tabel}`;
+    const sumber = String(data.sumber || "").trim();
+    if (sumber) filter += `&sumber=eq.${encodeURIComponent(sumber)}`;
+    const dari = String(data.dari || "").trim(), sampai = String(data.sampai || "").trim();
+    const isoWib = (tgl, jam) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) return "";
+      const d = /* @__PURE__ */ new Date(`${tgl}T${jam}+07:00`);
+      return isNaN(d.getTime()) ? "" : d.toISOString();
+    };
+    const isoDari = isoWib(dari, "00:00:00"), isoSampai = isoWib(sampai, "23:59:59");
+    if (isoDari) filter += `&waktu=gte.${encodeURIComponent(isoDari)}`;
+    if (isoSampai) filter += `&waktu=lte.${encodeURIComponent(isoSampai)}`;
+    const q = String(data.q || "").trim();
+    if (q) {
+      const pola = polaCari(q);
+      let orQ = `kode_obat.ilike.${pola},kode_batch.ilike.${pola}`;
+      const rm = await db("master_barang", `?cabang_id=eq.${cab}&nama_obat=ilike.${pola}&select=kode_obat&limit=200`);
+      if (rm.ok) {
+        const kodeCocok = [...new Set((await rm.json()).map((m) => String(m.kode_obat || "")).filter(Boolean))];
+        if (kodeCocok.length) orQ += `,kode_obat.in.(${daftarIn(kodeCocok)})`;
+      }
+      filter += `&or=(${orQ})`;
+    }
+    const r = await db("log_audit", `?${filter}&select=*&order=waktu.desc,id.desc&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
+    if (!r.ok) throw new Error(await r.text());
+    const rows = await r.json();
+    const total = Number(String(r.headers.get("content-range") || "").split("/")[1]) || rows.length;
+    const kodeUnik = [...new Set(rows.map((x) => x.kode_obat).filter(Boolean))];
+    const nama = {};
+    if (kodeUnik.length) {
+      const rn = await db("master_barang", `?cabang_id=eq.${cab}&kode_obat=in.(${daftarIn(kodeUnik)})&select=kode_obat,nama_obat&limit=500`);
+      if (rn.ok) for (const m of await rn.json()) nama[m.kode_obat] = m.nama_obat;
+    }
+    const out = rows.map((x) => ({
+      ID: x.id, Waktu: x.waktu, Oleh: x.oleh || "", Sumber: x.sumber, Ref: x.ref || "",
+      Tabel: x.tabel, Aksi: x.aksi, Kode_Obat: x.kode_obat || "", Nama_Obat: nama[x.kode_obat] || "",
+      Kode_Batch: x.kode_batch || "", ID_Batch: x.id_batch || "", Keterangan: x.keterangan || "",
+      Perubahan: x.perubahan || {}
+    }));
+    return { rows: out, total, limit, offset, page_count: out.length, has_more: offset + out.length < total, next_offset: offset + out.length };
   }
   if (name === "opname.kandidat") {
     // Daftar batch untuk hitung fisik SO. SO bersifat buta untuk SEMUA role:
@@ -1483,7 +1554,7 @@ async function action(name, data, s) {
     if (selisih !== 0 && !keterangan) throw new Error("Alasan wajib diisi bila ada selisih stok.");
     const r = await db("stok_opname", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ id, tanggal: today(), cabang_id: cabang, kode_obat: kodeObat, kode_batch: kodeBatch, stok_sistem: sistem, stok_fisik: fisik, selisih, keterangan, petugas: s.username, status: "DISETUJUI", diajukan_at: sekarang, diputuskan_oleh: s.username, diputuskan_at: sekarang }) });
     if (!r.ok) throw new Error(await r.text());
-    const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }) });
+    const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }), headers: { ...headers, ...ctxHdr(s, "STOK_OPNAME", id, keterangan) } });
     if (!u.ok) throw new Error(await u.text());
     // Selisih hanya dihitung & dicatat di server; klien tidak menerimanya
     // supaya stok sistem tidak bisa ditebak balik dari hasil simpan.
@@ -1503,7 +1574,7 @@ async function action(name, data, s) {
     const sistem = Number(b.stok_real || 0), fisik = Number(so.stok_fisik), selisih = fisik - sistem;
     const u = await db("stok_opname", `?id=eq.${encodeURIComponent(id)}&cabang_id=eq.${encodeURIComponent(cabang)}`, { method: "PATCH", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ status: "DISETUJUI", stok_sistem: sistem, selisih, diputuskan_oleh: s.username, diputuskan_at: (/* @__PURE__ */ new Date()).toISOString() }) });
     if (!u.ok) throw new Error(await u.text());
-    const p = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(so.kode_obat)}&kode_batch=eq.${encodeURIComponent(so.kode_batch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }) });
+    const p = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(so.kode_obat)}&kode_batch=eq.${encodeURIComponent(so.kode_batch)}`, { method: "PATCH", headers: { ...headers, ...ctxHdr(s, "PERSETUJUAN_SO", id, so.keterangan || "") }, body: JSON.stringify({ stok_real: fisik }) });
     if (!p.ok) throw new Error(await p.text());
     return { ID: id, Status: "DISETUJUI" };
   }
