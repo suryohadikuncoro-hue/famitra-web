@@ -7,7 +7,17 @@ const db = (table: string, query = "", init: RequestInit = {}) => fetch(`${SUPAB
 const one = async (table: string, query: string) => { const r = await db(table, query); const x = await r.json(); return Array.isArray(x) ? x[0] : null; };
 const normWA = (v: string) => { let s = String(v || "").replace(/\D/g, ""); if (s.startsWith("0")) s = "62" + s.slice(1); if (!s.startsWith("62") && s) s = "62" + s; return s; };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
-async function session(token: string | null) { if (!token) return null; return one("app_sessions", `?token=eq.${encodeURIComponent(token)}&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&select=*`); }
+// Periksa sesi. null HANYA untuk sesi yang tidak ada/kedaluwarsa; gangguan
+// database/PostgREST dilempar sebagai error supaya tidak salah dianggap
+// "sesi berakhir" dan melempar user ke layar login (laporan 29 Des 2026).
+async function session(token: string | null) {
+  if (!token) return null;
+  const r = await db("app_sessions", `?token=eq.${encodeURIComponent(token)}&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&select=*`);
+  if (!r.ok) throw new Error("Gagal memeriksa sesi (HTTP " + r.status + "). Coba lagi sebentar.");
+  const x = await r.json();
+  if (!Array.isArray(x)) throw new Error("Gagal memeriksa sesi: respons server tidak valid. Coba lagi sebentar.");
+  return x[0] || null;
+}
 const cabangSesi = (s: any) => {
   const c = s && s.cabang_id ? String(s.cabang_id).trim() : "";
   if (!c) throw new Error("Sesi ini tidak punya cabang. Hubungi Owner untuk melengkapi data akun.");

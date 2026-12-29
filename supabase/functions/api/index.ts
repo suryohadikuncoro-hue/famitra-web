@@ -222,11 +222,32 @@ async function one(table, query) {
   const x = await r.json();
   return Array.isArray(x) ? x[0] : null;
 }
-async function session(token) {
+// Umur sesi dihitung ulang dari aktivitas terakhir (setiap panggilan api yang
+// sah memperpanjang expires_at). 12 jam menutup jeda operasional apotek
+// 07.00-21.00 (mis. tablet kasir menganggur semalam) tanpa membiarkan sesi
+// hidup berhari-hari. Sebelumnya 6 jam: sesi mati saat didiamkan semalaman.
+var SESI_TTL_MS = 12 * 36e5;
+// Periksa sesi. Kembalikan null HANYA kalau sesi memang tidak ada atau sudah
+// kedaluwarsa. Gangguan database/PostgREST sesaat harus MELEMPAR error (jadi
+// HTTP 500 biasa), BUKAN dianggap "sesi berakhir": sebelumnya `one()` mengubah
+// respons error apa pun menjadi null sehingga user yang sedang aktif terlempar
+// ke layar login (laporan 29 Des 2026).
+async function sesiAktif(token) {
   if (!token) return null;
-  const s = await one("app_sessions", `?token=eq.${encodeURIComponent(token)}&expires_at=gt.${encodeURIComponent((/* @__PURE__ */ new Date()).toISOString())}&select=*`);
+  const r = await db("app_sessions", `?token=eq.${encodeURIComponent(token)}&expires_at=gt.${encodeURIComponent((/* @__PURE__ */ new Date()).toISOString())}&select=*`);
+  if (!r.ok) throw new Error("Gagal memeriksa sesi (HTTP " + r.status + "). Coba lagi sebentar.");
+  const x = await r.json();
+  if (!Array.isArray(x)) throw new Error("Gagal memeriksa sesi: respons server tidak valid. Coba lagi sebentar.");
+  return x[0] || null;
+}
+async function session(token) {
+  const s = await sesiAktif(token);
   if (!s) return null;
-  await db("app_sessions", `?token=eq.${encodeURIComponent(token)}`, { method: "PATCH", body: JSON.stringify({ expires_at: new Date(Date.now() + 6 * 36e5).toISOString() }) });
+  // Perpanjang masa sesi. Kegagalan memperpanjang tidak boleh menggagalkan
+  // permintaan yang sesinya sudah terbukti sah.
+  try {
+    await db("app_sessions", `?token=eq.${encodeURIComponent(token)}`, { method: "PATCH", body: JSON.stringify({ expires_at: new Date(Date.now() + SESI_TTL_MS).toISOString() }) });
+  } catch (_) {}
   return s;
 }
 async function login(username, password, roleDipilih) {
@@ -238,7 +259,7 @@ async function login(username, password, roleDipilih) {
   if (!u.cabang_id || !String(u.cabang_id).trim()) return { ok: false, error: "Akun ini belum punya cabang. Hubungi Owner untuk melengkapi data akun." };
   const token = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
   const user = { username: u.username, nama: u.nama, role: u.role, cabang_id: String(u.cabang_id).trim(), login_at: (/* @__PURE__ */ new Date()).toISOString(), shift: shift() };
-  const r = await db("app_sessions", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ token, username: u.username, nama: u.nama, role: u.role, cabang_id: user.cabang_id, shift: user.shift, expires_at: new Date(Date.now() + 6 * 36e5).toISOString() }) });
+  const r = await db("app_sessions", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ token, username: u.username, nama: u.nama, role: u.role, cabang_id: user.cabang_id, shift: user.shift, expires_at: new Date(Date.now() + SESI_TTL_MS).toISOString() }) });
   if (!r.ok) throw new Error(await r.text());
   return { ok: true, data: { token, user } };
 }

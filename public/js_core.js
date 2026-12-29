@@ -56,17 +56,21 @@ function call(fn, args) {
  * Token disertakan otomatis; sesi kedaluwarsa langsung melempar ke login.
  */
 function promoApi(action, data) {
-  return fetch(SUPABASE_PROMO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: [action, data || {}, SESSION ? SESSION.token : null] }) })
+  var token = SESSION ? SESSION.token : null;
+  return fetch(SUPABASE_PROMO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: [action, data || {}, token] }) })
     .then(function (r) { return r.json(); })
-    .then(function (res) { if (!res.ok) { if (res.code === 'NO_SESSION') paksaLogin('Sesi berakhir. Masuk kembali untuk melanjutkan.'); throw new Error(res.error || 'Permintaan promo gagal.'); } return res.data; });
+    .then(function (res) { if (!res.ok) { if (res.code === 'NO_SESSION') paksaLogin('Sesi berakhir. Masuk kembali untuk melanjutkan.', { token: token }); throw new Error(res.error || 'Permintaan promo gagal.'); } return res.data; });
 }
 
 function api(action, data) {
-  return call('api', [action, data || {}, SESSION ? SESSION.token : null])
+  // Token dicatat saat permintaan dibuat. Jawaban NO_SESSION nanti hanya
+  // berlaku untuk token ini, bukan untuk sesi yang mungkin sudah diperbarui.
+  var token = SESSION ? SESSION.token : null;
+  return call('api', [action, data || {}, token])
     .then(function (res) {
       if (!res) throw new Error('Respons server kosong. Muat ulang halaman dan coba lagi.');
       if (!res.ok) {
-        if (res.code === 'NO_SESSION') paksaLogin('Sesi berakhir. Masuk kembali untuk melanjutkan.');
+        if (res.code === 'NO_SESSION') paksaLogin('Sesi berakhir. Masuk kembali untuk melanjutkan.', { token: token });
         throw new Error(res.error);
       }
       return res.data;
@@ -318,14 +322,43 @@ function simpanSesi(s) {
   try { localStorage.setItem('famitra_token', s.token); } catch (e) {}
 }
 
-function paksaLogin(pesan) {
+/**
+ * Kembalikan layar ke login.
+ * - Tanpa `opsi` (tombol Keluar): token tersimpan selalu dihapus.
+ * - Dengan `opsi.token` (jawaban NO_SESSION dari server): token tersimpan
+ *   hanya dihapus bila masih sama dengan token yang ditolak. Token baru hasil
+ *   login di tab/jendela lain tidak boleh ikut terhapus, dan tab ini tidak
+ *   dikeluarkan bila ternyata sudah memakai token yang lebih baru.
+ */
+function paksaLogin(pesan, opsi) {
+  var tokenGagal = opsi && opsi.token ? opsi.token : null;
+  if (tokenGagal && SESSION && SESSION.token && SESSION.token !== tokenGagal) return;
   SESSION = null;
-  try { localStorage.removeItem('famitra_token'); } catch (e) {}
+  try {
+    if (opsi) {
+      if (tokenGagal && localStorage.getItem('famitra_token') === tokenGagal) {
+        localStorage.removeItem('famitra_token');
+      }
+    } else {
+      localStorage.removeItem('famitra_token');
+    }
+  } catch (e) {}
   document.getElementById('appScreen').hidden = true;
   document.getElementById('aidock').hidden = true;
   document.getElementById('loginScreen').style.display = '';
   if (pesan) tampilkanErrorLogin(pesan);
 }
+
+/* Sinkronisasi antar-tab lewat localStorage: bila tab lain menekan Keluar
+   (atau sesinya berakhir sehingga token tersimpan terhapus), tab ini ikut
+   kembali ke layar login. Token yang baru ditulis tab lain (login ulang)
+   diabaikan supaya sesi baru tidak terganggu. */
+function sinkronSesiAntarTab_(e) {
+  if (!e || e.key !== 'famitra_token' || e.newValue) return;
+  if (!SESSION) return;
+  paksaLogin('Sesi berakhir. Masuk kembali untuk melanjutkan.', { token: e.oldValue || null });
+}
+window.addEventListener('storage', sinkronSesiAntarTab_);
 
 function tampilkanErrorLogin(pesan) {
   var el = document.getElementById('loginError');
@@ -333,8 +366,9 @@ function tampilkanErrorLogin(pesan) {
 }
 
 function masukAplikasi() {
-  return call('menuSaya', [SESSION.token]).then(function (res) {
-    if (!res.ok) { paksaLogin(res.error); return; }
+  var token = SESSION.token;
+  return call('menuSaya', [token]).then(function (res) {
+    if (!res.ok) { paksaLogin(res.error, { token: token }); return; }
     MENU = Array.isArray(res.data.menu) ? res.data.menu.slice() : [];
     // Backward-compatible guard: older api deployments may omit the newly
     // introduced Marketing item even though the frontend view is available.
