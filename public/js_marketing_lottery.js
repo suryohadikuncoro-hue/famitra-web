@@ -31,7 +31,7 @@
         throw err;
       }).then(function (j) {
         if (!r.ok || !j || j.ok === false) {
-          if (j && j.code === "NO_SESSION" && typeof paksaLogin === "function") paksaLogin("Sesi berakhir. Silakan login ulang.");
+          if (j && j.code === "NO_SESSION" && typeof paksaLogin === "function") paksaLogin("Sesi berakhir. Silakan login ulang.", { token: token });
           var msg = (j && (j.error || j.message)) || ("HTTP " + r.status);
           var err = new Error(msg);
           err.payload = j;
