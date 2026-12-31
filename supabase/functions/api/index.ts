@@ -131,6 +131,10 @@ var PERM = {
   "opname.tolak": ["Owner"],
   // Pratinjau selisih terkini untuk popup persetujuan Owner sebelum memutuskan.
   "opname.pratinjau": ["Owner"],
+  // Persetujuan massal usulan SO: hanya usulan yang selisihnya tepat 0 yang
+  // disetujui otomatis; sisanya tetap menunggu ditinjau manual oleh Owner.
+  "opname.pratinjauMassal": ["Owner"],
+  "opname.setujuiMassal": ["Owner"],
   // Log audit perubahan stok & master barang (tabel public.log_audit) khusus Owner.
   "log.list": ["Owner"],
   "crm.list": ["Owner", "Apoteker"],
@@ -1597,6 +1601,15 @@ async function action(name, data, s) {
     const r = await db("stok_opname", `?cabang_id=eq.${encodeURIComponent(cabang)}&select=*&order=tanggal.desc,diajukan_at.desc,id.desc&limit=200`);
     if (!r.ok) throw new Error(await r.text());
     const daftar = await r.json();
+    // Owner (penyetuju) harus melihat SEMUA usulan yang menunggu keputusan,
+    // juga saat catatan hari itu lebih dari 200 baris (batas riwayat di atas):
+    // usulan MENUNGGU yang belum masuk daftar ditambahkan agar tidak ada yang
+    // tersembunyi dari antrean persetujuan.
+    if (lihatStok) {
+      const adaId = new Set(daftar.map((x) => x.id));
+      const tungguLengkap = await semua("stok_opname", `?cabang_id=eq.${encodeURIComponent(cabang)}&status=eq.MENUNGGU&select=*&order=diajukan_at.desc,id.desc`);
+      for (const x of tungguLengkap) if (!adaId.has(x.id)) daftar.push(x);
+    }
     // Hanya Owner (penyetuju) yang melihat stok sistem & selisih; Kasir/Apoteker
     // tetap buta SO. Untuk usulan MENUNGGU, stok sistem diambil LIVE dari
     // stok_batch saat ini (baris usulan menyimpan stok_sistem 0); DISETUJUI
@@ -1730,6 +1743,58 @@ async function action(name, data, s) {
     const r = await db("app_users", `?username=eq.${encodeURIComponent(data.Username)}&cabang_id=eq.${encodeURIComponent(cabangSesi(s))}`, { method: "PATCH", body: JSON.stringify({ aktif: "TIDAK" }) });
     if (!r.ok) throw new Error(await r.text());
     return true;
+  }
+  if (name === "opname.pratinjauMassal") {
+    // Ringkasan usulan MENUNGGU untuk tombol "Setujui semua tanpa selisih".
+    // Stok sistem dihitung ULANG live saat ini; usulan dengan selisih tepat 0
+    // masuk daftar `siap`, sisanya masuk `berselisih` untuk ditinjau manual.
+    const cabang = cabangSesi(s), cab = encodeURIComponent(cabang);
+    const tunggu = await semua("stok_opname", `?cabang_id=eq.${cab}&status=eq.MENUNGGU&select=*&order=diajukan_at.asc,id.asc`);
+    const stokKini = {};
+    const kodeTunggu = [...new Set(tunggu.map((x) => x.kode_obat).filter(Boolean))];
+    if (kodeTunggu.length) {
+      const batches = await semua("stok_batch", `?cabang_id=eq.${cab}&kode_obat=in.(${daftarIn(kodeTunggu)})&select=kode_obat,kode_batch,stok_real`);
+      for (const b of batches) stokKini[`${b.kode_obat}|${b.kode_batch}`] = Number(b.stok_real || 0);
+    }
+    const siap = [], berselisih = [];
+    for (const x of tunggu) {
+      const kunci = `${x.kode_obat}|${x.kode_batch}`;
+      const sistem = Object.prototype.hasOwnProperty.call(stokKini, kunci) ? stokKini[kunci] : null;
+      const fisik = Number(x.stok_fisik || 0);
+      const selisih = sistem === null ? null : fisik - sistem;
+      const info = { ID: x.id, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: fisik, Petugas: x.petugas || "", Keterangan: x.keterangan || "" };
+      if (selisih === 0) siap.push(info);
+      else berselisih.push({ ...info, Stok_Sistem: sistem, Selisih: selisih });
+    }
+    return { total_menunggu: tunggu.length, siap, berselisih };
+  }
+  if (name === "opname.setujuiMassal") {
+    // Setujui usulan tanpa selisih secara massal (khusus Owner). Tiap usulan
+    // diverifikasi ULANG terhadap stok live: hanya selisih tepat 0 yang
+    // disetujui; yang selisihnya bukan 0 (atau batchnya hilang) DILEWATI dan
+    // tetap MENUNGGU supaya diputuskan manual oleh Owner.
+    const cabang = cabangSesi(s), cab = encodeURIComponent(cabang);
+    const ids = Array.isArray(data.IDs) ? data.IDs.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    if (!ids.length) throw new Error("Daftar ID usulan wajib diisi.");
+    if (ids.length > 50) throw new Error("Maksimal 50 usulan per permintaan.");
+    const diputuskanAt = (/* @__PURE__ */ new Date()).toISOString();
+    let disetujui = 0;
+    const dilewati = [];
+    for (const id of ids) {
+      const so = await one("stok_opname", `?id=eq.${encodeURIComponent(id)}&cabang_id=eq.${cab}&select=*`);
+      if (!so) { dilewati.push({ ID: id, Alasan: "Usulan tidak ditemukan pada cabang ini." }); continue; }
+      if (so.status !== "MENUNGGU") { dilewati.push({ ID: id, Alasan: "Usulan sudah diproses (status: " + String(so.status || "-") + ")." }); continue; }
+      const b = await one("stok_batch", `?cabang_id=eq.${cab}&kode_obat=eq.${encodeURIComponent(so.kode_obat)}&kode_batch=eq.${encodeURIComponent(so.kode_batch)}&select=id_batch,stok_real`);
+      if (!b) { dilewati.push({ ID: id, Alasan: "Batch stok tidak ditemukan pada cabang aktif." }); continue; }
+      const sistem = Number(b.stok_real || 0), fisik = Number(so.stok_fisik), selisih = fisik - sistem;
+      if (selisih !== 0) { dilewati.push({ ID: id, Alasan: "Ada selisih " + (selisih > 0 ? "+" : "") + selisih + " unit; perlu ditinjau manual." }); continue; }
+      const u = await db("stok_opname", `?id=eq.${encodeURIComponent(id)}&cabang_id=eq.${cab}`, { method: "PATCH", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ status: "DISETUJUI", stok_sistem: sistem, selisih, diputuskan_oleh: s.username, diputuskan_at: diputuskanAt }) });
+      if (!u.ok) throw new Error(await u.text());
+      const p = await db("stok_batch", `?id_batch=eq.${encodeURIComponent(b.id_batch)}&cabang_id=eq.${cab}`, { method: "PATCH", headers: { ...headers, ...ctxHdr(s, "PERSETUJUAN_SO", id, so.keterangan || "") }, body: JSON.stringify({ stok_real: fisik }) });
+      if (!p.ok) throw new Error(await p.text());
+      disetujui++;
+    }
+    return { diproses: ids.length, disetujui, dilewati };
   }
   throw new Error(`Aksi ${name} belum diimplementasikan pada versi backend ini.`);
 }
