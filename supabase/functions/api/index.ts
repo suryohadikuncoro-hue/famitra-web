@@ -299,6 +299,19 @@ async function semua(table, query) {
     if (rows.length > 200000) throw new Error("Data terlalu besar. Gunakan rentang lebih pendek.");
   }
 }
+// Filter in.(...) dikirim PostgREST lewat URL. Daftar kode obat yang panjang
+// (mis. ratusan item SO yang menunggu) membuat URL terlalu panjang dan request
+// gagal ("error sending request ... /rest/v1/stok_batch"), jadi kode dipecah
+// per POTONG_IN nilai. Dipakai opname.list & opname.pratinjauMassal (Owner).
+var POTONG_IN = 40;
+async function semuaStokBatchKode(cab, kodeList, kolom) {
+  const rows = [];
+  for (let i = 0; i < kodeList.length; i += POTONG_IN) {
+    const potong = kodeList.slice(i, i + POTONG_IN);
+    rows.push(...await semua("stok_batch", `?cabang_id=eq.${cab}&kode_obat=in.(${daftarIn(potong)})&select=${kolom}`));
+  }
+  return rows;
+}
 /* Kunci gabungan barang + batch untuk mencocokkan detail faktur dengan stok_batch. */
 function stokKunciBatchSupplier(kodeObat, kodeBatch) {
   return String(kodeObat || "").trim().toUpperCase() + "\u001f" + String(kodeBatch || "").trim();
@@ -1618,7 +1631,7 @@ async function action(name, data, s) {
     if (lihatStok) {
       const kodeTunggu = [...new Set(daftar.filter((x) => (x.status || "DISETUJUI") === "MENUNGGU").map((x) => x.kode_obat).filter(Boolean))];
       if (kodeTunggu.length) {
-        const batches = await semua("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=in.(${daftarIn(kodeTunggu)})&select=kode_obat,kode_batch,stok_real`);
+        const batches = await semuaStokBatchKode(encodeURIComponent(cabang), kodeTunggu, "kode_obat,kode_batch,stok_real");
         for (const b of batches) stokKini[`${b.kode_obat}|${b.kode_batch}`] = Number(b.stok_real || 0);
       }
     }
@@ -1753,7 +1766,7 @@ async function action(name, data, s) {
     const stokKini = {};
     const kodeTunggu = [...new Set(tunggu.map((x) => x.kode_obat).filter(Boolean))];
     if (kodeTunggu.length) {
-      const batches = await semua("stok_batch", `?cabang_id=eq.${cab}&kode_obat=in.(${daftarIn(kodeTunggu)})&select=kode_obat,kode_batch,stok_real`);
+      const batches = await semuaStokBatchKode(cab, kodeTunggu, "kode_obat,kode_batch,stok_real");
       for (const b of batches) stokKini[`${b.kode_obat}|${b.kode_batch}`] = Number(b.stok_real || 0);
     }
     const siap = [], berselisih = [];

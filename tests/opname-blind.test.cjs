@@ -70,7 +70,9 @@ test('opname.list: stok sistem & selisih hanya ditambahkan untuk Owner; Kasir/Ap
   assert.notEqual(awalList, -1, 'handler opname.list ada');
   assert.match(handlerList, /const cabang = cabangSesi\(s\), lihatStok = s\.role === "Owner";/);
   assert.match(handlerList, /if \(lihatStok\) \{/);
-  assert.match(handlerList, /semua\("stok_batch", `\?cabang_id=eq\.\$\{encodeURIComponent\(cabang\)\}&kode_obat=in\.\(\$\{daftarIn\(kodeTunggu\)\}\)&select=kode_obat,kode_batch,stok_real`\)/);
+  // Daftar kode obat dipotong per POTONG_IN (lihat semuaStokBatchKode) supaya URL
+  // filter in.(...) tidak melebihi batas panjang URL saat usulan menunggu banyak.
+  assert.match(handlerList, /semuaStokBatchKode\(encodeURIComponent\(cabang\), kodeTunggu, "kode_obat,kode_batch,stok_real"\)/);
   assert.match(handlerList, /if \(status === "DISETUJUI"\) return \{ Stok_Sistem: Number\(x\.stok_sistem \|\| 0\), Selisih: Number\(x\.selisih \|\| 0\) \};/);
   assert.match(handlerList, /if \(status !== "MENUNGGU"\) return \{ Stok_Sistem: null, Selisih: null \};/);
   assert.match(handlerList, /Selisih: sistem === null \? null : Number\(x\.stok_fisik \|\| 0\) - sistem/);
