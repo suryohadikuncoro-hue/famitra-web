@@ -94,11 +94,11 @@ function buatLingkungan() {
       setItem: (k, v) => { simpanan[k] = String(v); },
       removeItem: (k) => { delete simpanan[k]; }
     },
-    OPNAME_ROWS: [], OPNAME_FILTER: 'belum', OPNAME_DRAFT: {}, OPNAME_TOTAL: 3, OPNAME_TOTAL_SEMUA: 3,
+    OPNAME_ROWS: [], OPNAME_FILTER: 'belum', OPNAME_DRAFT: {}, OPNAME_TERSIMPAN_HARI_INI: {}, OPNAME_TANGGAL: '2026-12-31', OPNAME_TOTAL: 3, OPNAME_TOTAL_SEMUA: 3,
     OPNAME_PAGE: 0, OPNAME_LIMIT: 50, OPNAME_REQ: 0, OPNAME_RIWAYAT: [],
     setTimeout, clearTimeout, Number, Math, String, Object, Promise, isFinite
   });
-  for (const nama of ['opnameKey', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'opnameBarisCocokFilter', 'opnameInfoTotal', 'gambarProgresOpname', 'opnameVisibleRows', 'opnameBadge', 'opnameInput', 'renderOpnameKpi', 'renderOpnameRows', 'gambarPagerOpname', 'opnameSimpanDraft']) {
+  for (const nama of ['opnameKey', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'opnameJumlahTerhitung', 'opnameBarisCocokFilter', 'opnameInfoTotal', 'gambarProgresOpname', 'opnameVisibleRows', 'opnameBadge', 'opnameInput', 'renderOpnameKpi', 'renderOpnameRows', 'gambarPagerOpname', 'opnameSimpanDraft', 'muatOpnameKerja']) {
     vm.runInContext(sumberFungsi(nama), ctx);
   }
   return { ctx, dom, body, simpanan };
@@ -140,6 +140,40 @@ test('filter "Belum dihitung": baris yang selesai diisi keluar dari daftar setel
   assert.equal(body.inputs.length, 1);
   assert.match(body.innerHTML, /Alfa/);
   assert.equal(body.inputs[0].value, '5');
+});
+
+test('hasil SO tersimpan dipulihkan setelah muat ulang; menunggu/disetujui dihitung, ditolak perlu hitung ulang', async () => {
+  const { ctx, body, dom } = buatLingkungan();
+  ctx.api = (nama) => Promise.resolve(nama === 'opname.kandidat' ? {
+    tanggal: '2026-12-31', total: 3, total_semua: 3,
+    rows: [
+      Object.assign(barisContoh()[0], { Status_SO: 'DISETUJUI', Stok_Fisik: 5 }),
+      Object.assign(barisContoh()[1], { Status_SO: 'MENUNGGU', Stok_Fisik: 0 }),
+      Object.assign(barisContoh()[2], { Status_SO: 'DITOLAK' })
+    ],
+    tersimpan_hari_ini: [
+      { Kode_Obat: 'A', Kode_Batch: 'B1', Status: 'DISETUJUI' },
+      { Kode_Obat: 'B', Kode_Batch: 'B2', Status: 'MENUNGGU' },
+      { Kode_Obat: 'C', Kode_Batch: 'B3', Status: 'DITOLAK' }
+    ]
+  } : []);
+  ctx.muatOpnameKerja(0);
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(ctx.OPNAME_ROWS[0]._fisik, '5');
+  assert.equal(ctx.OPNAME_ROWS[1]._fisik, '0', 'nol fisik yang disimpan tetap dianggap hitungan');
+  assert.equal(ctx.OPNAME_ROWS[2]._fisik, undefined, 'hasil ditolak tidak dianggap selesai');
+  assert.equal(body.inputs.length, 1, 'filter Belum dihitung hanya menampilkan batch yang ditolak untuk dihitung ulang');
+  assert.match(body.innerHTML, /Gama/);
+  assert.match(dom.opKpi.innerHTML, /2 <small>\/ 3<\/small>/, 'KPI memuat dua hasil tersimpan hari ini');
+
+  ctx.OPNAME_FILTER = 'sudah';
+  ctx.renderOpnameRows();
+  assert.equal(body.inputs.length, 2);
+  assert.deepEqual(body.inputs.map((x) => x.value), ['5', '0']);
+  assert.match(body.innerHTML, /menunggu persetujuan/);
+  assert.match(body.innerHTML, /disetujui/);
+  assert.match(body.innerHTML, /readonly/, 'hasil tersimpan hari ini tidak dapat terhapus dari progres lewat input kosong');
 });
 
 test('filter "Sudah dihitung": baris yang dikosongkan keluar dari daftar dan pesan kosong tampil', () => {
