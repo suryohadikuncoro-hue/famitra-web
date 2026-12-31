@@ -975,6 +975,8 @@ var OPNAME_PAGE = 0;
 var OPNAME_LIMIT = 50;
 var OPNAME_TOTAL = 0;
 var OPNAME_TOTAL_SEMUA = 0;
+var OPNAME_TERSIMPAN_HARI_INI = {};
+var OPNAME_TANGGAL = '';
 var OPNAME_RIWAYAT = [];
 var OPNAME_REQ = 0;
 
@@ -1019,7 +1021,9 @@ VIEWS.opname = {
     document.getElementById('opSort').onchange = function () { muatOpnameKerja(0); };
     document.getElementById('opSimpan').onclick = simpanHasilOpname;
     // Pulihkan draft hitungan yang tersimpan di perangkat ini (per cabang & user).
+    OPNAME_TANGGAL = opnameTanggalHariIni();
     OPNAME_DRAFT = opnameMuatDraft();
+    OPNAME_TERSIMPAN_HARI_INI = {};
     muatOpnameKerja();
     muatRiwayatOpname();
   }
@@ -1076,16 +1080,39 @@ function opnameKey(r) { return String(r.Kode_Obat || '') + '|' + String(r.Kode_B
 function opnameIsCounted(r) { return r._fisik !== undefined && r._fisik !== null && r._fisik !== ''; }
 function opnameIsValid(r) { return opnameIsCounted(r) && Number.isFinite(Number(r._fisik)) && Number.isInteger(Number(r._fisik)) && Number(r._fisik) >= 0; }
 function opnameDraftRows() { return Object.keys(OPNAME_DRAFT).map(function (k) { return OPNAME_DRAFT[k]; }); }
-/* Draft hitungan disimpan di localStorage per cabang+user supaya tidak hilang
-   saat refresh atau keluar menu. */
+function opnameTanggalHariIni() {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()); }
+  catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+/* Progres harian adalah gabungan kunci unik yang sudah tersimpan dan draft lokal. */
+function opnameJumlahTerhitung() {
+  var kunci = Object.create(null);
+  Object.keys(OPNAME_TERSIMPAN_HARI_INI || {}).forEach(function (key) {
+    var r = OPNAME_TERSIMPAN_HARI_INI[key];
+    if (String(r.Status || 'DISETUJUI') !== 'DITOLAK') kunci[key] = true;
+  });
+  Object.keys(OPNAME_DRAFT || {}).forEach(function (key) { kunci[key] = true; });
+  return Object.keys(kunci).length;
+}
+/* Draft lokal dipisah per cabang, user, dan tanggal SO agar progres mulai baru
+   esok hari tanpa menghapus draft lama yang masih tersimpan di perangkat. */
 function opnameDraftKey() {
+  var u = (typeof SESSION !== 'undefined' && SESSION && SESSION.user) || {};
+  return 'famitra_opname_draft_' + String(u.cabang_id || '') + '_' + String(u.username || '') + '_' + String(OPNAME_TANGGAL || opnameTanggalHariIni());
+}
+function opnameDraftLegacyKey() {
   var u = (typeof SESSION !== 'undefined' && SESSION && SESSION.user) || {};
   return 'famitra_opname_draft_' + String(u.cabang_id || '') + '_' + String(u.username || '');
 }
 function opnameMuatDraft() {
   try {
     if (typeof localStorage === 'undefined') return {};
-    var mentah = localStorage.getItem(opnameDraftKey());
+    var kunci = opnameDraftKey(), mentah = localStorage.getItem(kunci);
+    if (!mentah) {
+      var kunciLama = opnameDraftLegacyKey();
+      mentah = localStorage.getItem(kunciLama);
+      if (mentah) { localStorage.setItem(kunci, mentah); localStorage.removeItem(kunciLama); }
+    }
     var isi = mentah ? JSON.parse(mentah) : {};
     return isi && typeof isi === 'object' && !Array.isArray(isi) ? isi : {};
   } catch (e) { return {}; }
@@ -1129,16 +1156,23 @@ function opnameVisibleRows() {
   return rows;
 }
 function opnameBadge(r) {
-  return opnameIsCounted(r) ? '<span class="chip chip-ok">Sudah dihitung</span>' : '<span class="chip">Belum dihitung</span>';
+  if (opnameIsCounted(r)) {
+    if (r._so_status === 'MENUNGGU') return '<span class="chip chip-warn">Sudah dihitung · menunggu persetujuan</span>';
+    if (r._so_status === 'DISETUJUI') return '<span class="chip chip-ok">Sudah dihitung · disetujui</span>';
+    return '<span class="chip chip-ok">Sudah dihitung</span>';
+  }
+  if (r._so_status === 'DITOLAK') return '<span class="chip chip-bad">Ditolak · hitung ulang</span>';
+  return '<span class="chip">Belum dihitung</span>';
 }
 function opnameInput(r, i) {
-  return '<input class="inp op-qty" type="number" min="0" step="1" inputmode="numeric" value="' + (opnameIsCounted(r) ? esc(r._fisik) : '') + '" placeholder="Isi" data-op-index="' + i + '" aria-label="Stok fisik ' + esc(r.Nama_Obat) + ' batch ' + esc(r.Kode_Batch) + '">';
+  var terkunci = r._so_status === 'MENUNGGU' || r._so_status === 'DISETUJUI';
+  return '<input class="inp op-qty" type="number" min="0" step="1" inputmode="numeric" value="' + (opnameIsCounted(r) ? esc(r._fisik) : '') + '" placeholder="Isi" data-op-index="' + i + '" aria-label="Stok fisik ' + esc(r.Nama_Obat) + ' batch ' + esc(r.Kode_Batch) + '"' + (terkunci ? ' readonly title="Hasil SO hari ini sudah tersimpan"' : '') + '>';
 }
 function renderOpnameKpi() {
   // Progres selalu dihitung terhadap seluruh batch kandidat cabang (total_semua),
   // bukan total hasil pencarian, supaya tidak melebihi 100% saat mencari.
   var total = typeof OPNAME_TOTAL_SEMUA === 'number' && OPNAME_TOTAL_SEMUA > 0 ? OPNAME_TOTAL_SEMUA : OPNAME_TOTAL;
-  var counted = opnameDraftRows().length, sisa = Math.max(0, total - counted);
+  var counted = opnameJumlahTerhitung(), drafts = opnameDraftRows().length, sisa = Math.max(0, total - counted);
   var persen = total ? Math.min(100, Math.round(counted / total * 100)) : 0;
   var kpi = document.getElementById('opKpi');
   if (!kpi) return;
@@ -1147,9 +1181,9 @@ function renderOpnameKpi() {
     '<div class="op-kpi"><span>Belum dihitung</span><strong>' + angka(sisa) + '</strong><em>Batch belum diisi</em></div>' +
     '<div class="op-kpi"><span>Total batch aktif</span><strong>' + angka(total) + '</strong><em>Seluruh batch cabang ini</em></div>';
   var btn = document.getElementById('opSimpan');
-  if (btn) btn.disabled = !counted;
+  if (btn) btn.disabled = !drafts;
   var hint = document.getElementById('opSaveHint');
-  if (hint) hint.textContent = counted ? angka(counted) + ' item siap ditinjau dan disimpan.' : 'Isi stok fisik pada item yang dihitung.';
+  if (hint) hint.textContent = drafts ? angka(drafts) + ' item siap disimpan.' : (counted ? angka(counted) + ' item sudah dihitung hari ini.' : 'Isi stok fisik pada item yang dihitung.');
 }
 function renderOpnameRows() {
   renderOpnameKpi();
@@ -1212,14 +1246,34 @@ function muatOpnameKerja(offset) {
   var apiSort = val('opSort') === 'expired' ? 'expired_asc' : 'nama';
   api('opname.kandidat', { q: val('opCari'), sort: apiSort, limit: OPNAME_LIMIT, offset: OPNAME_PAGE }).then(function (res) {
     if (req !== OPNAME_REQ) return;
+    var tanggal = String(res.tanggal || opnameTanggalHariIni());
+    if (OPNAME_TANGGAL !== tanggal) { OPNAME_TANGGAL = tanggal; OPNAME_DRAFT = opnameMuatDraft(); }
+    OPNAME_TERSIMPAN_HARI_INI = {};
+    (res.tersimpan_hari_ini || []).forEach(function (r) { OPNAME_TERSIMPAN_HARI_INI[opnameKey(r)] = r; });
     OPNAME_TOTAL = Number(res.total) || 0;
     OPNAME_TOTAL_SEMUA = Number(res.total_semua != null ? res.total_semua : res.total) || 0;
+    var draftDibersihkan = false;
     (res.rows || []).forEach(function (r) {
       if (!r.Belum_Ada_Batch && String(r.Kode_Batch || '').trim()) {
-        var d = OPNAME_DRAFT[opnameKey(r)]; if (d) r._fisik = d._fisik;
+        var key = opnameKey(r), d = OPNAME_DRAFT[key], tersimpan = OPNAME_TERSIMPAN_HARI_INI[key];
+        if (tersimpan) {
+          r._so_status = String(r.Status_SO || tersimpan.Status || 'DISETUJUI');
+          if (r._so_status !== 'DITOLAK') {
+            var fisikTersimpan = r.Stok_Fisik != null ? r.Stok_Fisik : tersimpan.Stok_Fisik;
+            if (fisikTersimpan != null) r._fisik = String(fisikTersimpan);
+            if (d) { delete OPNAME_DRAFT[key]; draftDibersihkan = true; }
+          } else {
+            delete r._fisik;
+            if (d) r._fisik = d._fisik;
+          }
+        } else {
+          delete r._so_status;
+          if (d) r._fisik = d._fisik;
+        }
         OPNAME_ROWS.push(r);
       }
     });
+    if (draftDibersihkan) opnameSimpanDraft();
     renderOpnameRows();
   }).catch(function (e) { if (req === OPNAME_REQ) body.innerHTML = '<tr><td colspan="4" class="empty">' + esc(e.message) + '</td></tr>'; });
 }
@@ -1248,6 +1302,7 @@ function simpanHasilOpname() {
       sisa.reduce(function (p, r) {
         return p.then(function () {
           return api('opname.simpan', { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Keterangan: r._alasan || alasan }).then(function () {
+            OPNAME_TERSIMPAN_HARI_INI[opnameKey(r)] = { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Status: olehOwner ? 'DISETUJUI' : 'MENUNGGU' };
             delete OPNAME_DRAFT[opnameKey(r)];
             if (typeof opnameSimpanDraft === 'function') opnameSimpanDraft();
             selesai++;

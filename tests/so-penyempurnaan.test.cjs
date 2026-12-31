@@ -58,6 +58,26 @@ test('opname.kandidat: hanya barang aktif & kode batch terisi, plus total_semua 
   assert.match(h, /total_semua: totalSemua/);
   assert.match(h, /if \(q\) \{[\s\S]*?select=id_batch,master_barang!inner\(nama_obat\)&limit=1[\s\S]*?Prefer: "count=exact"/, 'total_semua dihitung tanpa filter pencarian saat q terisi');
   assert.match(h, /const total = Number\(String\(r\.headers\.get\("content-range"\)/);
+  assert.match(h, /tanggal=eq\.\$\{tanggalSO\}/, 'catatan dibatasi ke tanggal SO berjalan');
+  assert.match(h, /await semua\("stok_opname"/, 'semua halaman hasil hari ini dimuat, bukan riwayat 200 baris');
+  assert.match(h, /row\.Status_SO = tersimpan\.Status/);
+  assert.match(h, /row\.Stok_Fisik = tersimpan\.Stok_Fisik/, 'nilai fisik hanya dikirim pada baris kandidat yang sedang dimuat');
+  assert.match(h, /const progresHariIni = terbaruHariIni\.map/);
+  assert.match(h, /tersimpan_hari_ini: progresHariIni/);
+  assert.doesNotMatch(h, /Stok_Sistem|stok_sistem|stok_real|Harga_Modal/, 'hasil tersimpan tidak membocorkan stok sistem atau harga');
+});
+
+test('opnameTerbaruPerBatch: catatan terbaru menang; penolakan terbaru membatalkan hitungan hari itu', () => {
+  const ctx = vm.createContext({ Map, String });
+  vm.runInContext(sumberFungsi('opnameTerbaruPerBatch', api), ctx);
+  const map = ctx.opnameTerbaruPerBatch([
+    { kode_obat: 'A', kode_batch: 'B1', status: 'MENUNGGU', diajukan_at: '2026-12-31T10:00:00Z' },
+    { kode_obat: 'A', kode_batch: 'B1', status: 'DITOLAK', diajukan_at: '2026-12-31T09:00:00Z' },
+    { kode_obat: 'B', kode_batch: 'B2', status: 'DITOLAK', diajukan_at: '2026-12-31T11:00:00Z' },
+    { kode_obat: 'B', kode_batch: 'B2', status: 'DISETUJUI', diajukan_at: '2026-12-31T08:00:00Z' }
+  ]);
+  assert.equal(map.get('A|B1').status, 'MENUNGGU');
+  assert.equal(map.get('B|B2').status, 'DITOLAK');
 });
 
 test('opname.simpan: non-Owner hanya membuat usulan MENUNGGU tanpa mengubah stok', () => {
@@ -135,20 +155,22 @@ test('SO: draft dipulihkan saat render, disimpan saat input, status persetujuan 
   assert.match(bagianOpname, /Menunggu persetujuan/);
 });
 
-function vmKpi(total, totalSemua, drafts) {
+function vmKpi(total, totalSemua, drafts, tersimpan) {
   const kpi = { innerHTML: '' }, btn = { disabled: false }, hint = { textContent: '' };
   const dom = { opKpi: kpi, opSimpan: btn, opSaveHint: hint };
   const ctx = vm.createContext({
-    OPNAME_TOTAL: total, OPNAME_TOTAL_SEMUA: totalSemua, OPNAME_DRAFT: drafts,
+    OPNAME_TOTAL: total, OPNAME_TOTAL_SEMUA: totalSemua, OPNAME_DRAFT: drafts, OPNAME_TERSIMPAN_HARI_INI: tersimpan || {},
     angka: (v) => String(v), document: { getElementById: (id) => dom[id] || null }
   });
-  for (const nama of ['opnameDraftRows', 'renderOpnameKpi']) vm.runInContext(sumberFungsi(nama), ctx);
+  for (const nama of ['opnameDraftRows', 'opnameJumlahTerhitung', 'renderOpnameKpi']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.renderOpnameKpi();
   return kpi.innerHTML;
 }
 
 test('KPI SO memakai total_semua (bukan total hasil pencarian) sehingga progres tidak melebihi 100%', () => {
-  const html = vmKpi(7, 100, { 'A|B1': {}, 'B|B2': {}, 'C|B3': {} });
+  const html = vmKpi(7, 100, { 'A|B1': {}, 'D|B4': {} }, {
+    'A|B1': { Status: 'MENUNGGU' }, 'B|B2': { Status: 'DISETUJUI' }, 'C|B3': { Status: 'DITOLAK' }
+  });
   assert.match(html, /3 <small>\/ 100<\/small>/, 'progres memakai total seluruh batch kandidat');
   assert.match(html, /3% selesai/);
   assert.doesNotMatch(html, /\/ 7</, 'total hasil pencarian tidak dipakai untuk progres');
@@ -165,17 +187,26 @@ function localStoragePalsu() {
   };
 }
 
-test('draft SO tersimpan di localStorage per cabang+user dan bisa dipulihkan', () => {
+test('draft SO tersimpan per cabang+user+tanggal, bisa dipulihkan, dan draft lama dimigrasikan', () => {
   const ls = localStoragePalsu();
   const ctx = vm.createContext({
     localStorage: ls, SESSION: { user: { cabang_id: 'PULE', username: 'putri apoteker' } },
+    OPNAME_TANGGAL: '2026-12-31',
     OPNAME_DRAFT: { 'OB1|B1': { Kode_Obat: 'OB1', Kode_Batch: 'B1', Nama_Obat: 'Alfa', _fisik: '7' } }
   });
-  for (const nama of ['opnameDraftKey', 'opnameMuatDraft', 'opnameSimpanDraft']) vm.runInContext(sumberFungsi(nama), ctx);
+  for (const nama of ['opnameDraftKey', 'opnameDraftLegacyKey', 'opnameMuatDraft', 'opnameSimpanDraft']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.opnameSimpanDraft();
-  assert.equal(ctx.opnameDraftKey(), 'famitra_opname_draft_PULE_putri apoteker');
+  assert.equal(ctx.opnameDraftKey(), 'famitra_opname_draft_PULE_putri apoteker_2026-12-31');
   const pulih = ctx.opnameMuatDraft();
   assert.equal(pulih['OB1|B1']._fisik, '7');
+
+  const lsLama = localStoragePalsu();
+  lsLama.setItem('famitra_opname_draft_PULE_putri apoteker', JSON.stringify({ 'OB2|B2': { Kode_Obat: 'OB2', Kode_Batch: 'B2', _fisik: '4' } }));
+  const migrasi = vm.createContext({ localStorage: lsLama, SESSION: { user: { cabang_id: 'PULE', username: 'putri apoteker' } }, OPNAME_TANGGAL: '2026-12-31' });
+  for (const nama of ['opnameDraftKey', 'opnameDraftLegacyKey', 'opnameMuatDraft']) vm.runInContext(sumberFungsi(nama), migrasi);
+  assert.equal(migrasi.opnameMuatDraft()['OB2|B2']._fisik, '4', 'draft lama tetap dipulihkan setelah perubahan format kunci');
+  assert.equal(lsLama.getItem('famitra_opname_draft_PULE_putri apoteker'), null, 'kunci lama dipindahkan, bukan diduplikasi');
+  assert.ok(lsLama.getItem('famitra_opname_draft_PULE_putri apoteker_2026-12-31'));
 
   // User lain di cabang sama tidak melihat draft ini.
   const lain = vm.createContext({ localStorage: ls, SESSION: { user: { cabang_id: 'PULE', username: 'kasir' } } });
@@ -202,6 +233,7 @@ test('simpan SO gagal di tengah: tombol pulih, pesan jelas, dan ulang hanya meng
       'B|B2': { Kode_Obat: 'B', Kode_Batch: 'B2', Nama_Obat: 'Beta', _fisik: '0' },
       'C|B3': { Kode_Obat: 'C', Kode_Batch: 'B3', Nama_Obat: 'Gama', _fisik: '5' }
     },
+    OPNAME_TERSIMPAN_HARI_INI: {},
     esc: (v) => String(v == null ? '' : v), angka: (n) => String(n),
     modalBuka: (judul, html, aksi) => { state.modal = { judul, html, aksi }; },
     modalTutup: () => { state.tutup++; },

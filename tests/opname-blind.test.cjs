@@ -148,7 +148,7 @@ function konteksOpname(tambahan) {
     esc: (v) => String(v == null ? '' : v),
     angka: (n) => String(n),
     Number, Math, String, Object, Promise,
-    OPNAME_ROWS: [], OPNAME_FILTER: 'belum', OPNAME_DRAFT: {}, OPNAME_TOTAL: 0
+    OPNAME_ROWS: [], OPNAME_FILTER: 'belum', OPNAME_DRAFT: {}, OPNAME_TERSIMPAN_HARI_INI: {}, OPNAME_TOTAL: 0
   }, tambahan || {}));
   for (const nama of ['opnameKey', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'opnameBarisCocokFilter', 'opnameVisibleRows', 'opnameBadge', 'simpanHasilOpname']) {
     vm.runInContext(sumberFungsi(nama), context);

@@ -84,6 +84,16 @@ function filterBatchCari(q, pattern, cab) {
     filter: `&master_search.cabang_id=eq.${cab}&master_search.or=(kode_obat.ilike.${pattern},nama_obat.ilike.${pattern})&or=(kode_batch.ilike.${pattern},master_search.not.is.null)`
   };
 }
+// Baris dari stok_opname diurutkan terbaru lebih dulu. Ambil satu status terakhir
+// per barang+batch agar penolakan hari ini mengembalikan item ke antrean hitung.
+function opnameTerbaruPerBatch(rows) {
+  const terbaru = new Map();
+  for (const row of rows || []) {
+    const key = `${String(row.kode_obat || "").trim()}|${String(row.kode_batch || "").trim()}`;
+    if (!terbaru.has(key)) terbaru.set(key, row);
+  }
+  return terbaru;
+}
 // Daftar nilai untuk in.(...) juga memakai koma sebagai pemisah, jadi setiap
 // nilai wajib dibungkus tanda kutip ganda. Tanpa itu kode seperti "MOL-0,75"
 // terpecah menjadi dua kode yang tidak ada: barang dianggap tidak ditemukan dan
@@ -1557,7 +1567,28 @@ async function action(name, data, s) {
       if (!rt.ok) throw new Error(await rt.text());
       totalSemua = Number(String(rt.headers.get("content-range") || "").split("/")[1]) || 0;
     }
-    return { rows, total, total_semua: totalSemua, limit, offset, has_more: offset + rows.length < total };
+    // Simpanan hari ini menjadi sumber status/progres setelah draft lokal dihapus.
+    // Ambil semua catatan halaman demi halaman (bukan batas 200 riwayat), dan
+    // kirim hanya hasil fisik/status — tidak pernah stok sistem atau harga.
+    const tanggalSO = today();
+    const catatanHariIni = await semua("stok_opname", `?cabang_id=eq.${cab}&tanggal=eq.${tanggalSO}&select=id,kode_obat,kode_batch,stok_fisik,status,diajukan_at&order=diajukan_at.desc,id.desc`);
+    const terbaruHariIni = [...opnameTerbaruPerBatch(catatanHariIni).values()].map((x) => ({
+      Kode_Obat: x.kode_obat,
+      Kode_Batch: x.kode_batch,
+      Stok_Fisik: Number(x.stok_fisik || 0),
+      Status: x.status || "DISETUJUI"
+    }));
+    const tersimpanByKey = new Map(terbaruHariIni.map((x) => [`${x.Kode_Obat}|${x.Kode_Batch}`, x]));
+    for (const row of rows) {
+      const tersimpan = tersimpanByKey.get(`${row.Kode_Obat}|${row.Kode_Batch}`);
+      if (!tersimpan) continue;
+      row.Status_SO = tersimpan.Status;
+      // Nilai fisik hanya diperlukan pada kandidat halaman ini; progres global
+      // di bawah cukup memakai kunci+status tanpa mengirim semua angka hitung.
+      if (tersimpan.Status !== "DITOLAK") row.Stok_Fisik = tersimpan.Stok_Fisik;
+    }
+    const progresHariIni = terbaruHariIni.map((x) => ({ Kode_Obat: x.Kode_Obat, Kode_Batch: x.Kode_Batch, Status: x.Status }));
+    return { rows, total, total_semua: totalSemua, limit, offset, has_more: offset + rows.length < total, tanggal: tanggalSO, tersimpan_hari_ini: progresHariIni };
   }
   if (name === "opname.list") {
     const cabang = cabangSesi(s), lihatStok = s.role === "Owner";
