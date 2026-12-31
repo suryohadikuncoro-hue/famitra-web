@@ -979,6 +979,7 @@ var OPNAME_TERSIMPAN_HARI_INI = {};
 var OPNAME_TANGGAL = '';
 var OPNAME_RIWAYAT = [];
 var OPNAME_REQ = 0;
+var OPNAME_CARI_OWNER = '';   // kata kunci pencarian (huruf kecil) di layar SO Owner
 
 VIEWS.opname = {
   title: 'Stok Opname',
@@ -1039,6 +1040,12 @@ function renderOpnameOwner(el) {
         '<p class="kpi-sub">Owner tidak mengisi stok fisik. Tinjau usulan hitung fisik dari Apoteker/Kasir — periksa stok sistem, stok fisik, dan selisihnya sebelum menyetujui.</p></div>' +
       '<button id="opMuat" class="btn">Muat ulang</button>' +
     '</div>' +
+    '<div class="card op-cari-owner">' +
+      '<div class="op-cari-baris">' +
+        '<label class="field"><span>Cari barang</span><input id="opCariOwner" class="inp" type="search" placeholder="Nama obat, kode obat, kode batch, keterangan, atau petugas"></label>' +
+        '<button id="opCariOwnerBtn" class="btn" type="button">Cari</button>' +
+      '</div>' +
+    '</div>' +
     '<div class="card op-approval" id="opApprovalCard">' +
       '<div class="card-head"><h3>Menunggu persetujuan Owner</h3><span class="sub" id="opApprovalInfo"></span>' +
         '<button id="opSetujuiMassal" class="btn btn-primary btn-sm" hidden>Setujui semua tanpa selisih</button></div>' +
@@ -1047,6 +1054,18 @@ function renderOpnameOwner(el) {
       '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Stok sistem</th><th class="c">Fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Petugas</th><th>Status</th></tr></thead><tbody id="opHistory"></tbody></table></div></div>';
   document.getElementById('opMuat').onclick = function () { muatRiwayatOpname(); };
   document.getElementById('opSetujuiMassal').onclick = setujuiOpnameMassal;
+  // Kotak pencarian Owner: menyaring kartu "Menunggu persetujuan" dan tabel
+  // riwayat tanpa memuat ulang data. Tombol "Cari" menjalankan hal yang sama
+  // dengan mengetik (dan mengembalikan fokus ke kotak isian).
+  OPNAME_CARI_OWNER = '';
+  var inCariOwner = document.getElementById('opCariOwner');
+  var terapkanCariOwner = function () {
+    OPNAME_CARI_OWNER = String(inCariOwner.value || '').trim().toLocaleLowerCase();
+    renderOpnameApproval();
+    tampilkanRiwayatOpname();
+  };
+  inCariOwner.oninput = terapkanCariOwner;
+  document.getElementById('opCariOwnerBtn').onclick = function () { terapkanCariOwner(); inCariOwner.focus(); };
   muatRiwayatOpname();
 }
 
@@ -1082,6 +1101,13 @@ function opnameKey(r) { return String(r.Kode_Obat || '') + '|' + String(r.Kode_B
 /** Label batch untuk ditampilkan: kode batch kosong (data stok awal lama yang
  *  diinput tanpa kode batch) ditulis "Tanpa batch" supaya barisnya tetap jelas. */
 function opnameBatchLabel(kode) { return String(kode == null ? '' : kode).trim() ? String(kode) : 'Tanpa batch'; }
+/** Cocokkan baris SO dengan kata kunci pencarian Owner (q sudah huruf kecil &
+ *  di-trim): nama/kode obat, kode batch + labelnya, keterangan, atau petugas. */
+function opnameCocokCari(r, q) {
+  if (!q) return true;
+  return [r.Nama_Obat, r.Kode_Obat, r.Kode_Batch, opnameBatchLabel(r.Kode_Batch), r.Keterangan, r.Petugas]
+    .join(' ').toLocaleLowerCase().indexOf(q) >= 0;
+}
 function opnameIsCounted(r) { return r._fisik !== undefined && r._fisik !== null && r._fisik !== ''; }
 function opnameIsValid(r) { return opnameIsCounted(r) && Number.isFinite(Number(r._fisik)) && Number.isInteger(Number(r._fisik)) && Number(r._fisik) >= 0; }
 function opnameDraftRows() { return Object.keys(OPNAME_DRAFT).map(function (k) { return OPNAME_DRAFT[k]; }); }
@@ -1342,20 +1368,31 @@ function opnameStatusBadge(r) {
 function renderOpnameApproval() {
   var kartu = document.getElementById('opApprovalCard'), tb = document.getElementById('opApproval');
   if (!kartu || !tb) return;
-  var tunggu = OPNAME_RIWAYAT.filter(function (r) { return String(r.Status || '') === 'MENUNGGU'; });
+  var semuaTunggu = OPNAME_RIWAYAT.filter(function (r) { return String(r.Status || '') === 'MENUNGGU'; });
+  // Pencarian Owner (OPNAME_CARI_OWNER) hanya menyaring tampilan; tombol
+  // "Setujui semua tanpa selisih" tetap memproses SEMUA usulan cabang.
+  var q = typeof OPNAME_CARI_OWNER === 'string' ? OPNAME_CARI_OWNER : '';
+  var tunggu = semuaTunggu.filter(function (r) { return !q || opnameCocokCari(r, q); });
   kartu.hidden = false;
   var info = document.getElementById('opApprovalInfo');
-  if (info) info.textContent = angka(tunggu.length) + ' usulan SO menunggu keputusan Owner.';
+  if (info) info.textContent = q
+    ? angka(tunggu.length) + ' dari ' + angka(semuaTunggu.length) + ' usulan SO cocok dengan pencarian.'
+    : angka(tunggu.length) + ' usulan SO menunggu keputusan Owner.';
   // Tombol persetujuan massal hanya tampil bila ada usulan yang menunggu.
   var btnMassal = document.getElementById('opSetujuiMassal');
-  if (btnMassal) { btnMassal.hidden = !tunggu.length; btnMassal.disabled = false; btnMassal.textContent = 'Setujui semua tanpa selisih'; }
-  if (!tunggu.length) {
+  if (btnMassal) { btnMassal.hidden = !semuaTunggu.length; btnMassal.disabled = false; btnMassal.textContent = 'Setujui semua tanpa selisih'; }
+  if (!semuaTunggu.length) {
     tb.innerHTML = '<tr><td colspan="9" class="empty">Tidak ada usulan SO yang menunggu persetujuan.</td></tr>';
     tb.onclick = null;
     return;
   }
+  if (!tunggu.length) {
+    tb.innerHTML = '<tr><td colspan="9" class="empty">Tidak ada usulan menunggu yang cocok dengan pencarian.</td></tr>';
+    tb.onclick = null;
+    return;
+  }
   tb.innerHTML = tunggu.map(function (r) {
-    return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td><strong>' + esc(r.Kode_Obat) + '</strong></td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
+    return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td><strong>' + esc(r.Nama_Obat || r.Kode_Obat) + '</strong>' + (r.Nama_Obat ? '<div class="sub">' + esc(r.Kode_Obat) + '</div>' : '') + '</td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
       '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' +
       '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
       '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' +
@@ -1419,14 +1456,23 @@ function muatRiwayatOpname() {
   api('opname.list', {}).then(function (rows) {
     OPNAME_RIWAYAT = rows || [];
     renderOpnameApproval();
-    tb.innerHTML = OPNAME_RIWAYAT.length ? OPNAME_RIWAYAT.map(function (r) {
-      return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + esc(r.Kode_Obat) + '</td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
-        (owner ? '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' : '') +
-        '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
-        (owner ? '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' : '') +
-        '<td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td><td>' + opnameStatusBadge(r) + '</td></tr>';
-    }).join('') : tabelKosong('Belum ada riwayat hitung fisik.', kolom);
+    tampilkanRiwayatOpname();
   }).catch(function (e) { tb.innerHTML = '<tr><td colspan="' + kolom + '" class="empty">' + esc(e.message) + '</td></tr>'; });
+}
+function tampilkanRiwayatOpname() {
+  var tb = document.getElementById('opHistory'); if (!tb) return;
+  // Tampilan Owner (penyetuju) menyertakan stok sistem & selisih; Kasir/Apoteker
+  // tetap buta (API tidak mengirim kolom itu untuk mereka).
+  var owner = bolehEditStok(), kolom = owner ? 9 : 7;
+  var q = typeof OPNAME_CARI_OWNER === 'string' ? OPNAME_CARI_OWNER : '';
+  var rows = OPNAME_RIWAYAT.filter(function (r) { return !q || opnameCocokCari(r, q); });
+  tb.innerHTML = rows.length ? rows.map(function (r) {
+    return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + (r.Nama_Obat ? '<strong>' + esc(r.Nama_Obat) + '</strong><div class="sub">' + esc(r.Kode_Obat) + '</div>' : esc(r.Kode_Obat)) + '</td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
+      (owner ? '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' : '') +
+      '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
+      (owner ? '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' : '') +
+      '<td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td><td>' + opnameStatusBadge(r) + '</td></tr>';
+  }).join('') : tabelKosong(OPNAME_RIWAYAT.length ? 'Tidak ada riwayat yang cocok dengan pencarian.' : 'Belum ada riwayat hitung fisik.', kolom);
 }
 
 /* Persetujuan massal usulan SO tanpa selisih (khusus Owner). Server menghitung

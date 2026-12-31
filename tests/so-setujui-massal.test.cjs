@@ -244,7 +244,7 @@ test('layar Owner: tombol "Setujui semua tanpa selisih" ada, terikat, dan mengik
   assert.match(owner, /document\.getElementById\('opSetujuiMassal'\)\.onclick = setujuiOpnameMassal;/);
   const approval = sumberFungsi('renderOpnameApproval');
   assert.match(approval, /var btnMassal = document\.getElementById\('opSetujuiMassal'\);/);
-  assert.match(approval, /if \(btnMassal\) \{ btnMassal\.hidden = !tunggu\.length;/);
+  assert.match(approval, /if \(btnMassal\) \{ btnMassal\.hidden = !semuaTunggu\.length;/);
 
   const dom = { opApprovalCard: { hidden: true }, opApproval: { innerHTML: '', onclick: null }, opApprovalInfo: { textContent: '' }, opSetujuiMassal: { hidden: true, disabled: true, textContent: '' } };
   const ctx = vm.createContext({

@@ -312,6 +312,16 @@ async function semuaStokBatchKode(cab, kodeList, kolom) {
   }
   return rows;
 }
+// Sama seperti di atas, untuk master_barang: nama barang bagi kotak pencarian
+// Owner di halaman Stok Opname (daftar kode obat bisa ratusan → tetap dipotong).
+async function semuaMasterBarangKode(cab, kodeList, kolom) {
+  const rows = [];
+  for (let i = 0; i < kodeList.length; i += POTONG_IN) {
+    const potong = kodeList.slice(i, i + POTONG_IN);
+    rows.push(...await semua("master_barang", `?cabang_id=eq.${cab}&kode_obat=in.(${daftarIn(potong)})&select=${kolom}`));
+  }
+  return rows;
+}
 /* Kunci gabungan barang + batch untuk mencocokkan detail faktur dengan stok_batch. */
 function stokKunciBatchSupplier(kodeObat, kodeBatch) {
   return String(kodeObat || "").trim().toUpperCase() + "\u001f" + String(kodeBatch || "").trim();
@@ -1643,7 +1653,14 @@ async function action(name, data, s) {
       const sistem = Object.prototype.hasOwnProperty.call(stokKini, kunci) ? stokKini[kunci] : null;
       return { Stok_Sistem: sistem, Selisih: sistem === null ? null : Number(x.stok_fisik || 0) - sistem };
     };
-    return daftar.map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas, Status: x.status || "DISETUJUI", Diajukan_At: x.diajukan_at || null, Diputuskan_Oleh: x.diputuskan_oleh || null, Diputuskan_At: x.diputuskan_at || null, Alasan_Tolak: x.alasan_tolak || null, ...(lihatStok ? sistemSelisih(x) : {}) }));
+    // Nama barang untuk kotak pencarian Owner (opname.list hanya menyimpan kode).
+    const namaBarang = {};
+    if (lihatStok) {
+      const kodeNama = [...new Set(daftar.map((x) => x.kode_obat).filter(Boolean))];
+      const brg = await semuaMasterBarangKode(encodeURIComponent(cabang), kodeNama, "kode_obat,nama_obat");
+      for (const m of brg) namaBarang[m.kode_obat] = m.nama_obat || "";
+    }
+    return daftar.map((x) => ({ ID: x.id, Tanggal: x.tanggal, Kode_Obat: x.kode_obat, Kode_Batch: x.kode_batch, Stok_Fisik: x.stok_fisik, Keterangan: x.keterangan, Petugas: x.petugas, Status: x.status || "DISETUJUI", Diajukan_At: x.diajukan_at || null, Diputuskan_Oleh: x.diputuskan_oleh || null, Diputuskan_At: x.diputuskan_at || null, Alasan_Tolak: x.alasan_tolak || null, ...(lihatStok ? sistemSelisih(x) : {}), ...(lihatStok ? { Nama_Obat: namaBarang[x.kode_obat] || "" } : {}) }));
   }
   // stok.ubah (Ubah stok di Master Barang) khusus Owner dan memakai jalur
   // pencatatan yang sama dengan opname.simpan supaya koreksi tetap masuk riwayat.
