@@ -1040,11 +1040,13 @@ function renderOpnameOwner(el) {
       '<button id="opMuat" class="btn">Muat ulang</button>' +
     '</div>' +
     '<div class="card op-approval" id="opApprovalCard">' +
-      '<div class="card-head"><h3>Menunggu persetujuan Owner</h3><span class="sub" id="opApprovalInfo"></span></div>' +
+      '<div class="card-head"><h3>Menunggu persetujuan Owner</h3><span class="sub" id="opApprovalInfo"></span>' +
+        '<button id="opSetujuiMassal" class="btn btn-primary btn-sm" hidden>Setujui semua tanpa selisih</button></div>' +
       '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Stok sistem</th><th class="c">Stok fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Diajukan oleh</th><th></th></tr></thead><tbody id="opApproval"></tbody></table></div></div>' +
     '<div class="card op-history"><div class="card-head"><h3>Riwayat hitung fisik terakhir</h3><span class="sub">Maksimal 200 catatan terbaru</span></div>' +
       '<div class="table-wrap"><table data-tk="1"><thead><tr><th>Tanggal</th><th>Obat</th><th>Batch</th><th class="c">Stok sistem</th><th class="c">Fisik</th><th class="c">Selisih</th><th>Keterangan</th><th>Petugas</th><th>Status</th></tr></thead><tbody id="opHistory"></tbody></table></div></div>';
   document.getElementById('opMuat').onclick = function () { muatRiwayatOpname(); };
+  document.getElementById('opSetujuiMassal').onclick = setujuiOpnameMassal;
   muatRiwayatOpname();
 }
 
@@ -1344,6 +1346,9 @@ function renderOpnameApproval() {
   kartu.hidden = false;
   var info = document.getElementById('opApprovalInfo');
   if (info) info.textContent = angka(tunggu.length) + ' usulan SO menunggu keputusan Owner.';
+  // Tombol persetujuan massal hanya tampil bila ada usulan yang menunggu.
+  var btnMassal = document.getElementById('opSetujuiMassal');
+  if (btnMassal) { btnMassal.hidden = !tunggu.length; btnMassal.disabled = false; btnMassal.textContent = 'Setujui semua tanpa selisih'; }
   if (!tunggu.length) {
     tb.innerHTML = '<tr><td colspan="9" class="empty">Tidak ada usulan SO yang menunggu persetujuan.</td></tr>';
     tb.onclick = null;
@@ -1422,6 +1427,73 @@ function muatRiwayatOpname() {
         '<td>' + esc(r.Keterangan) + '</td><td>' + esc(r.Petugas) + '</td><td>' + opnameStatusBadge(r) + '</td></tr>';
     }).join('') : tabelKosong('Belum ada riwayat hitung fisik.', kolom);
   }).catch(function (e) { tb.innerHTML = '<tr><td colspan="' + kolom + '" class="empty">' + esc(e.message) + '</td></tr>'; });
+}
+
+/* Persetujuan massal usulan SO tanpa selisih (khusus Owner). Server menghitung
+   ulang stok sistem live per usulan: hanya usulan yang selisihnya TEPAT 0 yang
+   disetujui; yang berselisih dilewati dan tetap menunggu untuk ditinjau manual.
+   Dikirim bertahap per OPNAME_MASSAL_BATCH usulan agar aman untuk ratusan item. */
+var OPNAME_MASSAL_BATCH = 20;
+function setujuiOpnameMassal() {
+  var btn = document.getElementById('opSetujuiMassal');
+  if (btn) { btn.disabled = true; btn.textContent = 'Memeriksa selisih…'; }
+  api('opname.pratinjauMassal', {}).then(function (p) {
+    var siap = (p && p.siap) || [], berselisih = (p && p.berselisih) || [];
+    if (!siap.length) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Setujui semua tanpa selisih'; }
+      modalBuka('Setujui semua tanpa selisih',
+        '<p class="kpi-sub">' + (berselisih.length
+          ? 'Tidak ada usulan tanpa selisih yang bisa disetujui otomatis. ' + angka(berselisih.length) + ' usulan masih berselisih dan perlu ditinjau manual.'
+          : 'Tidak ada usulan SO yang menunggu persetujuan.') + '</p>',
+        [{ label: 'Tutup', aksi: modalTutup }]);
+      return;
+    }
+    var contoh = berselisih.slice(0, 5).map(function (x) {
+      return esc(x.Kode_Obat) + ' · ' + esc(opnameBatchLabel(x.Kode_Batch)) + ' — selisih ' + opnameSelisihTeks(x.Selisih);
+    }).join('<br>');
+    modalBuka('Setujui semua tanpa selisih',
+      '<p class="op-review-lead"><strong>' + angka(siap.length) + '</strong> usulan SO tanpa selisih (stok fisik = stok sistem saat ini) akan disetujui atas nama Anda.</p>' +
+      (berselisih.length
+        ? '<p class="sub">' + angka(berselisih.length) + ' usulan lain berselisih dan <strong>tidak</strong> ikut disetujui — tetap menunggu untuk ditinjau manual:</p><div class="op-review-list">' + contoh + (berselisih.length > 5 ? '<br><span class="sub">dan ' + angka(berselisih.length - 5) + ' lainnya…</span>' : '') + '</div>'
+        : '<p class="sub">Tidak ada usulan berselisih yang tertinggal.</p>') +
+      '<p class="sub">Stok tidak berubah untuk usulan tanpa selisih. Status menjadi Disetujui, tercatat atas nama Anda dan masuk Log Aktivitas.</p>',
+      [
+        { label: 'Batal', aksi: function () { modalTutup(); if (btn) { btn.disabled = false; btn.textContent = 'Setujui semua tanpa selisih'; } } },
+        { label: 'Setujui ' + angka(siap.length) + ' usulan', kelas: 'btn-primary', aksi: function () {
+          jalankanSetujuiMassal(siap.map(function (x) { return x.ID; }), this);
+        } }
+      ]);
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Setujui semua tanpa selisih'; }
+    modalBuka('Setujui semua tanpa selisih', '<p class="kpi-sub">' + esc(e.message) + '</p>', [{ label: 'Tutup', aksi: modalTutup }]);
+  });
+}
+function jalankanSetujuiMassal(ids, tombol) {
+  var total = ids.length, pos = 0, disetujui = 0, dilewati = [];
+  var ukuran = typeof OPNAME_MASSAL_BATCH === 'number' && OPNAME_MASSAL_BATCH > 0 ? OPNAME_MASSAL_BATCH : 20;
+  if (tombol) { tombol.disabled = true; tombol.textContent = 'Menyetujui… 0/' + angka(total); }
+  function lanjut() {
+    var potong = ids.slice(pos, pos + ukuran);
+    if (!potong.length) {
+      modalTutup();
+      toast('Selesai: ' + angka(disetujui) + ' usulan disetujui tanpa selisih' +
+        (dilewati.length ? '. ' + angka(dilewati.length) + ' dilewati karena selisih berubah / sudah diproses — tetap menunggu tinjauan manual.' : '.'));
+      muatRiwayatOpname();
+      return Promise.resolve();
+    }
+    return api('opname.setujuiMassal', { IDs: potong }).then(function (r) {
+      disetujui += Number(r && r.disetujui) || 0;
+      if (r && r.dilewati && r.dilewati.length) dilewati = dilewati.concat(r.dilewati);
+      pos += potong.length;
+      if (tombol) tombol.textContent = 'Menyetujui… ' + angka(Math.min(pos, total)) + '/' + angka(total);
+      return lanjut();
+    }).catch(function (e) {
+      modalTutup();
+      toast('Gagal: ' + e.message + '. ' + angka(disetujui) + ' usulan sudah disetujui sebelum gagal; klik "Muat ulang" lalu ulangi sisanya.', true);
+      muatRiwayatOpname();
+    });
+  }
+  return lanjut();
 }
 
 /* --------------------------------------------------- Log Aktivitas ------
