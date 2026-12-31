@@ -71,7 +71,8 @@ test('opname.pratinjauMassal: baca semua MENUNGGU cabang sesi, stok live, pisahk
   const h = blokKode(api, 'if (name === "opname.pratinjauMassal") {');
   assert.match(h, /const cabang = cabangSesi\(s\), cab = encodeURIComponent\(cabang\);/);
   assert.match(h, /semua\("stok_opname", `\?cabang_id=eq\.\$\{cab\}&status=eq\.MENUNGGU&select=\*&order=diajukan_at\.asc,id\.asc`\)/);
-  assert.match(h, /semua\("stok_batch", `\?cabang_id=eq\.\$\{cab\}&kode_obat=in\.\(\$\{daftarIn\(kodeTunggu\)\}\)&select=kode_obat,kode_batch,stok_real`\)/);
+  assert.match(h, /semuaStokBatchKode\(cab, kodeTunggu, "kode_obat,kode_batch,stok_real"\)/, 'kode obat diambil per potongan POTONG_IN agar URL tidak kepanjangan');
+  assert.doesNotMatch(h, /kode_obat=in\.\(\$\{daftarIn\(kodeTunggu\)\}\)/, 'tidak ada satu URL in.(...) untuk semua kode');
   assert.match(h, /const selisih = sistem === null \? null : fisik - sistem;/);
   assert.match(h, /if \(selisih === 0\) siap\.push\(info\);/);
   assert.match(h, /else berselisih\.push\(\{ \.\.\.info, Stok_Sistem: sistem, Selisih: selisih \}\);/);
@@ -137,6 +138,9 @@ function lingkunganMassal(dataset) {
       return { ok: true, text: async () => '', json: async () => [] };
     }
   });
+  // Helper pengambil stok per potongan kode (POTONG_IN) yang dipakai pratinjauMassal.
+  vm.runInContext(/var POTONG_IN = \d+;/.exec(api)[0], ctx);
+  vm.runInContext(blokKode(api, 'async function semuaStokBatchKode('), ctx);
   vm.runInContext(
     'async function aksi(name, data, s) {\n' +
     blokKode(api, 'if (name === "opname.pratinjauMassal") {') + '\n' +
