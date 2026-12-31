@@ -2,7 +2,7 @@
 // - SO Kasir/Apoteker = usulan MENUNGGU, stok baru berubah setelah Owner
 //   menyetujui (opname.setujui) atau tidak berubah bila ditolak (opname.tolak);
 //   SO Owner (termasuk stok.ubah) tetap langsung diterapkan.
-// - Kandidat SO: hanya barang aktif dengan kode batch terisi; total_semua untuk KPI.
+// - Kandidat SO: semua batch barang aktif, termasuk yang kode batch-nya kosong; total_semua untuk KPI.
 // - Draft SO tersimpan di localStorage; simpan gagal bisa diulang tanpa duplikat.
 // - stok.list tidak mengirim Stok_Real untuk non-Owner (Apoteker buta di Stok & Batch).
 // Tanpa kredensial, database, browser, atau jaringan.
@@ -51,9 +51,11 @@ test('PERM: keputusan & pratinjau SO hanya Owner; kandidat Apoteker & Kasir; lis
   }
 });
 
-test('opname.kandidat: hanya barang aktif & kode batch terisi, plus total_semua untuk KPI', () => {
+test('opname.kandidat: semua batch barang aktif termasuk kode batch kosong, plus total_semua untuk KPI', () => {
   const h = potongApi('if (name === "opname.kandidat")', 'if (name === "opname.list")');
-  assert.match(h, /kode_batch=not\.is\.null&kode_batch=neq\./);
+  // Aturan 24 Des (kode batch wajib terisi) diganti 31 Des: batch berkode kosong
+  // (stok awal lama) ikut di-SO supaya bisa dihitung ulang & disesuaikan.
+  assert.doesNotMatch(h, /kode_batch=neq\.|kode_batch=not\.is\.null/, 'kode batch kosong tidak boleh disaring keluar');
   assert.match(h, /master_barang\.aktif=eq\.YA/);
   assert.match(h, /total_semua: totalSemua/);
   assert.match(h, /if \(q\) \{[\s\S]*?select=id_batch,master_barang!inner\(nama_obat\)&limit=1[\s\S]*?Prefer: "count=exact"/, 'total_semua dihitung tanpa filter pencarian saat q terisi');
@@ -248,7 +250,7 @@ test('simpan SO gagal di tengah: tombol pulih, pesan jelas, dan ulang hanya meng
     muatOpnameKerja: () => { state.muat++; }, muatRiwayatOpname: () => { state.riwayat++; },
     Promise, Number, Math, String, Object
   });
-  for (const nama of ['opnameKey', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'simpanHasilOpname']) {
+  for (const nama of ['opnameKey', 'opnameBatchLabel', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'simpanHasilOpname']) {
     vm.runInContext(sumberFungsi(nama), ctx);
   }
   ctx.simpanHasilOpname();
@@ -302,7 +304,7 @@ test('Owner menyetujui usulan SO lewat modal → pratinjau selisih lalu opname.s
     api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(nama === 'opname.pratinjau' ? pratinjau : true); },
     muatRiwayatOpname: () => { state.muat++; }
   });
-  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'setujuiOpname']) vm.runInContext(sumberFungsi(nama), ctx);
+  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'opnameBatchLabel', 'setujuiOpname']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.setujuiOpname('OP-1');
   await new Promise((r) => setImmediate(r));
   assert.equal(state.modal.judul, 'Setujui hasil SO');
@@ -335,7 +337,7 @@ test('Owner menolak usulan SO dengan alasan → pratinjau lalu opname.tolak', as
     api: (nama, data) => { state.api.push({ nama, data }); return Promise.resolve(nama === 'opname.pratinjau' ? pratinjau : true); },
     muatRiwayatOpname: () => { state.muat++; }
   });
-  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'tolakOpname']) vm.runInContext(sumberFungsi(nama), ctx);
+  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'opnameBatchLabel', 'tolakOpname']) vm.runInContext(sumberFungsi(nama), ctx);
   ctx.tolakOpname('OP-2');
   await new Promise((r) => setImmediate(r));
   assert.equal(state.modal.judul, 'Tolak hasil SO');

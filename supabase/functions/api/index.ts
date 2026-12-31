@@ -1545,9 +1545,11 @@ async function action(name, data, s) {
     const nOffset = Math.floor(Number(data.offset)), offset = Number.isFinite(nOffset) ? Math.max(0, Math.min(1000000, nOffset)) : 0;
     const order = data.sort === "expired_asc" ? "expired_date.asc,id_batch.asc" : "kode_obat.asc,expired_date.asc,id_batch.asc";
     const batchSearch = q ? filterBatchCari(q, polaCari(q), cab) : { select: "", filter: "" };
-    // Hanya batch milik barang aktif dengan kode batch terisi yang bisa di-SO
-    // (opname.simpan menolak kode batch kosong), supaya total dan daftar konsisten.
-    const filterKandidat = `cabang_id=eq.${cab}&kode_batch=not.is.null&kode_batch=neq.&master_barang.cabang_id=eq.${cab}&master_barang.aktif=eq.YA`;
+    // Semua batch milik barang aktif boleh di-SO, TERMASUK batch dengan kode
+    // batch kosong. Banyak stok awal dulu diinput lewat pembelian tanpa kode
+    // batch; baris itu tetap perlu bisa dihitung & disesuaikan lewat SO.
+    // (opname.simpan mengenali baris lewat ID_Batch, jadi kode kosong aman.)
+    const filterKandidat = `cabang_id=eq.${cab}&master_barang.cabang_id=eq.${cab}&master_barang.aktif=eq.YA`;
     const r = await db("stok_batch", `?${filterKandidat}${batchSearch.filter}&select=id_batch,kode_obat,kode_batch,expired_date,master_barang!inner(nama_obat)${batchSearch.select}&order=${order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
     if (!r.ok) throw new Error(await r.text());
     const batches = await r.json();
@@ -1622,16 +1624,30 @@ async function action(name, data, s) {
   if (name === "stok.ubah") return action("opname.simpan", data, s);
   if (name === "opname.simpan") {
     const cabang = cabangSesi(s);
-    const kodeObat = String(data.Kode_Obat || "").trim().toUpperCase();
-    const kodeBatch = String(data.Kode_Batch || "").trim();
+    const idBatch = String(data.ID_Batch || "").trim();
+    let kodeObat = String(data.Kode_Obat || "").trim().toUpperCase();
+    let kodeBatch = String(data.Kode_Batch || "").trim();
     const rawFisik = data.Stok_Fisik;
     const fisik = Number(rawFisik);
-    if (!kodeObat || !kodeBatch) throw new Error("Kode obat dan kode batch wajib diisi.");
+    // Jalur lama (mis. form Ubah stok Master Barang) mengirim kode obat + kode
+    // batch dan tetap mewajibkan keduanya. Jalur form SO mengirim ID_Batch,
+    // sehingga batch dengan kode kosong/berspasi pun bisa disesuaikan.
+    if (!idBatch && (!kodeObat || !kodeBatch)) throw new Error("Kode obat dan kode batch wajib diisi.");
     if (rawFisik === null || rawFisik === undefined || rawFisik === "" || !Number.isFinite(fisik) || !Number.isInteger(fisik) || fisik < 0) {
       throw new Error("Stok fisik harus berupa bilangan bulat nol atau lebih.");
     }
-    const b = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}&select=stok_real`);
-    if (!b) throw new Error("Batch stok tidak ditemukan pada cabang aktif.");
+    let b = null;
+    if (idBatch) {
+      b = await one("stok_batch", `?id_batch=eq.${encodeURIComponent(idBatch)}&cabang_id=eq.${encodeURIComponent(cabang)}&select=id_batch,kode_obat,kode_batch,stok_real`);
+      if (!b) throw new Error("Batch stok tidak ditemukan pada cabang aktif.");
+      // Simpan kode persis seperti di stok_batch (boleh kosong / berspasi) agar
+      // usulan, pratinjau, persetujuan, dan riwayat merujuk baris yang sama.
+      kodeObat = String(b.kode_obat == null ? "" : b.kode_obat);
+      kodeBatch = String(b.kode_batch == null ? "" : b.kode_batch);
+    } else {
+      b = await one("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}&select=id_batch,kode_obat,kode_batch,stok_real`);
+      if (!b) throw new Error("Batch stok tidak ditemukan pada cabang aktif.");
+    }
     const sistem = Number(b.stok_real || 0), selisih = fisik - sistem, keterangan = String(data.Keterangan || "").trim();
     const id = `OP-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`;
     const sekarang = (/* @__PURE__ */ new Date()).toISOString();
@@ -1648,7 +1664,7 @@ async function action(name, data, s) {
     if (selisih !== 0 && !keterangan) throw new Error("Alasan wajib diisi bila ada selisih stok.");
     const r = await db("stok_opname", "", { method: "POST", headers: { ...headers, Prefer: "return=minimal" }, body: JSON.stringify({ id, tanggal: today(), cabang_id: cabang, kode_obat: kodeObat, kode_batch: kodeBatch, stok_sistem: sistem, stok_fisik: fisik, selisih, keterangan, petugas: s.username, status: "DISETUJUI", diajukan_at: sekarang, diputuskan_oleh: s.username, diputuskan_at: sekarang }) });
     if (!r.ok) throw new Error(await r.text());
-    const u = await db("stok_batch", `?cabang_id=eq.${encodeURIComponent(cabang)}&kode_obat=eq.${encodeURIComponent(kodeObat)}&kode_batch=eq.${encodeURIComponent(kodeBatch)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }), headers: { ...headers, ...ctxHdr(s, "STOK_OPNAME", id, keterangan) } });
+    const u = await db("stok_batch", `?id_batch=eq.${encodeURIComponent(b.id_batch)}&cabang_id=eq.${encodeURIComponent(cabang)}`, { method: "PATCH", body: JSON.stringify({ stok_real: fisik }), headers: { ...headers, ...ctxHdr(s, "STOK_OPNAME", id, keterangan) } });
     if (!u.ok) throw new Error(await u.text());
     // Selisih hanya dihitung & dicatat di server; klien tidak menerimanya
     // supaya stok sistem tidak bisa ditebak balik dari hasil simpan.

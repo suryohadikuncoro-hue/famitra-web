@@ -352,12 +352,12 @@ function formStokBarang(info) {
       batch.map(function (s, i) {
         var sistem = Number(s.Stok_Real) || 0;
         return '<tr>' +
-          '<td><strong>' + esc(s.Kode_Batch) + '</strong></td>' +
+          '<td><strong>' + esc(opnameBatchLabel(s.Kode_Batch)) + '</strong></td>' +
           '<td>' + tglIndo(s.Expired_Date) + '</td>' +
           '<td class="c num">' + angka(sistem) + '</td>' +
           '<td class="c"><input id="stkV' + i + '" class="inp num" type="number" min="0" step="1" style="width:90px" ' +
-            'value="' + sistem + '" data-sistem="' + sistem + '" data-batch="' + esc(s.Kode_Batch) + '" ' +
-            'aria-label="Stok fisik batch ' + esc(s.Kode_Batch) + '"></td>' +
+            'value="' + sistem + '" data-sistem="' + sistem + '" data-batch="' + esc(s.Kode_Batch) + '" data-id-batch="' + esc(s.ID_Batch || '') + '" ' +
+            'aria-label="Stok fisik batch ' + esc(opnameBatchLabel(s.Kode_Batch)) + '"></td>' +
           '<td class="c num" id="stkS' + i + '">0</td>' +
         '</tr>';
       }).join('') + '</tbody></table></div>' +
@@ -388,7 +388,7 @@ function simpanStokBarang(kode, tombol) {
     if (inputs[i].value === '' || !isFinite(n) || n < 0 || Math.floor(n) !== n) {
       toast('Stok fisik harus bilangan bulat nol atau lebih.', true); inputs[i].focus(); return;
     }
-    if (n !== Number(inputs[i].dataset.sistem)) ubah.push({ batch: inputs[i].dataset.batch, fisik: n });
+    if (n !== Number(inputs[i].dataset.sistem)) ubah.push({ id: inputs[i].dataset.idBatch || '', batch: inputs[i].dataset.batch, fisik: n });
   }
   if (!ubah.length) { modalTutup(); toast('Tidak ada stok yang berubah.'); return; }
   var alasan = val('stkAlasan');
@@ -399,7 +399,7 @@ function simpanStokBarang(kode, tombol) {
   ubah.reduce(function (p, u) {
     return p.then(function () {
       return api('stok.ubah', {
-        Kode_Obat: kode, Kode_Batch: u.batch, Stok_Fisik: u.fisik,
+        ID_Batch: u.id || '', Kode_Obat: kode, Kode_Batch: u.batch, Stok_Fisik: u.fisik,
         Keterangan: 'Ubah stok dari Master Barang: ' + alasan
       }).then(function () { selesai++; });
     });
@@ -1077,6 +1077,9 @@ function opnameInfoPersetujuan(p) {
 }
 
 function opnameKey(r) { return String(r.Kode_Obat || '') + '|' + String(r.Kode_Batch || ''); }
+/** Label batch untuk ditampilkan: kode batch kosong (data stok awal lama yang
+ *  diinput tanpa kode batch) ditulis "Tanpa batch" supaya barisnya tetap jelas. */
+function opnameBatchLabel(kode) { return String(kode == null ? '' : kode).trim() ? String(kode) : 'Tanpa batch'; }
 function opnameIsCounted(r) { return r._fisik !== undefined && r._fisik !== null && r._fisik !== ''; }
 function opnameIsValid(r) { return opnameIsCounted(r) && Number.isFinite(Number(r._fisik)) && Number.isInteger(Number(r._fisik)) && Number(r._fisik) >= 0; }
 function opnameDraftRows() { return Object.keys(OPNAME_DRAFT).map(function (k) { return OPNAME_DRAFT[k]; }); }
@@ -1146,7 +1149,7 @@ function opnameVisibleRows() {
   var q = val('opCari').toLocaleLowerCase();
   var sort = val('opSort') || 'nama';
   var rows = OPNAME_ROWS.filter(function (r) {
-    if (q && [r.Nama_Obat, r.Kode_Obat, r.Kode_Batch].join(' ').toLocaleLowerCase().indexOf(q) < 0) return false;
+    if (q && [r.Nama_Obat, r.Kode_Obat, r.Kode_Batch, opnameBatchLabel(r.Kode_Batch)].join(' ').toLocaleLowerCase().indexOf(q) < 0) return false;
     return opnameBarisCocokFilter(r);
   });
   rows.sort(function (a, b) {
@@ -1166,7 +1169,7 @@ function opnameBadge(r) {
 }
 function opnameInput(r, i) {
   var terkunci = r._so_status === 'MENUNGGU' || r._so_status === 'DISETUJUI';
-  return '<input class="inp op-qty" type="number" min="0" step="1" inputmode="numeric" value="' + (opnameIsCounted(r) ? esc(r._fisik) : '') + '" placeholder="Isi" data-op-index="' + i + '" aria-label="Stok fisik ' + esc(r.Nama_Obat) + ' batch ' + esc(r.Kode_Batch) + '"' + (terkunci ? ' readonly title="Hasil SO hari ini sudah tersimpan"' : '') + '>';
+  return '<input class="inp op-qty" type="number" min="0" step="1" inputmode="numeric" value="' + (opnameIsCounted(r) ? esc(r._fisik) : '') + '" placeholder="Isi" data-op-index="' + i + '" aria-label="Stok fisik ' + esc(r.Nama_Obat) + ' batch ' + esc(opnameBatchLabel(r.Kode_Batch)) + '"' + (terkunci ? ' readonly title="Hasil SO hari ini sudah tersimpan"' : '') + '>';
 }
 function renderOpnameKpi() {
   // Progres selalu dihitung terhadap seluruh batch kandidat cabang (total_semua),
@@ -1196,7 +1199,7 @@ function renderOpnameRows() {
   body.innerHTML = rows.map(function (r) {
     var idx = OPNAME_ROWS.indexOf(r);
     return '<tr><td data-label="Obat"><strong>' + esc(r.Nama_Obat) + '</strong><div class="sub">' + esc(r.Kode_Obat) + '</div></td>' +
-      '<td data-label="Batch & ED"><strong>' + esc(r.Kode_Batch) + '</strong><div class="sub">ED ' + esc(tglIndo(r.Expired_Date)) + '</div></td>' +
+      '<td data-label="Batch & ED"><strong>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</strong><div class="sub">ED ' + esc(tglIndo(r.Expired_Date)) + '</div></td>' +
       '<td data-label="Stok fisik" class="c op-input-cell">' + opnameInput(r, idx) + '</td>' +
       '<td data-label="Status">' + opnameBadge(r) + '</td></tr>';
   }).join('');
@@ -1254,7 +1257,9 @@ function muatOpnameKerja(offset) {
     OPNAME_TOTAL_SEMUA = Number(res.total_semua != null ? res.total_semua : res.total) || 0;
     var draftDibersihkan = false;
     (res.rows || []).forEach(function (r) {
-      if (!r.Belum_Ada_Batch && String(r.Kode_Batch || '').trim()) {
+      // Batch dengan kode kosong (stok awal lama) ikut ditampilkan; labelnya
+      // "Tanpa batch" dan penyimpanan memakai ID_Batch.
+      if (!r.Belum_Ada_Batch) {
         var key = opnameKey(r), d = OPNAME_DRAFT[key], tersimpan = OPNAME_TERSIMPAN_HARI_INI[key];
         if (tersimpan) {
           r._so_status = String(r.Status_SO || tersimpan.Status || 'DISETUJUI');
@@ -1287,7 +1292,7 @@ function simpanHasilOpname() {
     ? 'Selisih terhadap stok sistem dihitung otomatis oleh sistem saat disimpan.'
     : 'Hasil hitung diajukan ke Owner; stok baru berubah setelah disetujui.';
   // Semua item yang dihitung dikirim; selisih terhadap stok sistem dihitung server.
-  var ringkas = drafts.slice(0, 8).map(function (r) { return esc(r.Nama_Obat) + ' · ' + esc(r.Kode_Batch) + ' — ' + angka(r._fisik) + ' unit'; }).join('<br>');
+  var ringkas = drafts.slice(0, 8).map(function (r) { return esc(r.Nama_Obat) + ' · ' + esc(opnameBatchLabel(r.Kode_Batch)) + ' — ' + angka(r._fisik) + ' unit'; }).join('<br>');
   modalBuka('Tinjau hasil SO', '<p class="op-review-lead">' + angka(drafts.length) + ' item akan disimpan sebagai hasil hitung fisik. ' + catatan + '</p><div class="op-review-list">' + ringkas + (drafts.length > 8 ? '<br><span class="sub">dan ' + angka(drafts.length - 8) + ' item lainnya…</span>' : '') + '</div><label class="field"><span>Keterangan SO untuk semua item</span><input id="opAlasan" class="inp" placeholder="Contoh: SO Desember 2026"></label><p class="sub">Keterangan ini dicatat ke seluruh item yang disimpan.</p>', [
     { label: 'Kembali', aksi: modalTutup },
     { label: 'Simpan hasil SO', kelas: 'btn-primary', aksi: function () {
@@ -1301,7 +1306,10 @@ function simpanHasilOpname() {
       var selesai = 0, itemGagal = null;
       sisa.reduce(function (p, r) {
         return p.then(function () {
-          return api('opname.simpan', { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Keterangan: r._alasan || alasan }).then(function () {
+          var kirim = { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Keterangan: r._alasan || alasan };
+          // ID_Batch membuat batch berkode kosong/berspasi tetap cocok persis.
+          if (r.ID_Batch) kirim.ID_Batch = r.ID_Batch;
+          return api('opname.simpan', kirim).then(function () {
             OPNAME_TERSIMPAN_HARI_INI[opnameKey(r)] = { Kode_Obat: r.Kode_Obat, Kode_Batch: r.Kode_Batch, Stok_Fisik: Number(r._fisik), Status: olehOwner ? 'DISETUJUI' : 'MENUNGGU' };
             delete OPNAME_DRAFT[opnameKey(r)];
             if (typeof opnameSimpanDraft === 'function') opnameSimpanDraft();
@@ -1314,7 +1322,7 @@ function simpanHasilOpname() {
         muatOpnameKerja(); muatRiwayatOpname();
       }).catch(function (e) {
         tombol.disabled = false; tombol.textContent = 'Simpan hasil SO';
-        var nama = itemGagal ? (' pada ' + itemGagal.Nama_Obat + ' · ' + itemGagal.Kode_Batch) : '';
+        var nama = itemGagal ? (' pada ' + itemGagal.Nama_Obat + ' · ' + opnameBatchLabel(itemGagal.Kode_Batch)) : '';
         toast('Gagal' + nama + ': ' + e.message + '. ' + selesai + ' item sebelumnya sudah tersimpan. Klik "Simpan hasil SO" lagi untuk mengulang sisanya saja.', true);
       });
     } }
@@ -1342,7 +1350,7 @@ function renderOpnameApproval() {
     return;
   }
   tb.innerHTML = tunggu.map(function (r) {
-    return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td><strong>' + esc(r.Kode_Obat) + '</strong></td><td>' + esc(r.Kode_Batch) + '</td>' +
+    return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td><strong>' + esc(r.Kode_Obat) + '</strong></td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
       '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' +
       '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
       '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' +
@@ -1363,7 +1371,7 @@ function setujuiOpname(id) {
   api('opname.pratinjau', { ID: id }).then(function (p) {
     var sel = Number(p.Selisih), tanpaSelisih = sel === 0;
     modalBuka('Setujui hasil SO',
-      '<p class="op-review-lead">Setujui hasil hitung fisik <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(p.Kode_Batch || '') + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
+      '<p class="op-review-lead">Setujui hasil hitung fisik <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(opnameBatchLabel(p.Kode_Batch)) + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
       opnameInfoPersetujuan(p) +
       '<p class="sub">' + (tanpaSelisih
         ? 'Stok fisik sama dengan stok sistem — menyetujui tidak mengubah jumlah stok. '
@@ -1383,7 +1391,7 @@ function tolakOpname(id) {
   modalBuka('Tolak hasil SO', '<p class="kpi-sub">Memeriksa selisih terhadap stok terbaru…</p>', [{ label: 'Tutup', aksi: modalTutup }]);
   api('opname.pratinjau', { ID: id }).then(function (p) {
     modalBuka('Tolak hasil SO',
-      '<p class="op-review-lead">Tolak usulan SO <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(p.Kode_Batch || '') + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
+      '<p class="op-review-lead">Tolak usulan SO <strong>' + esc(p.Kode_Obat || '') + '</strong> batch <strong>' + esc(opnameBatchLabel(p.Kode_Batch)) + '</strong> — <strong>' + angka(p.Stok_Fisik || 0) + '</strong> unit?</p>' +
       opnameInfoPersetujuan(p) +
       '<p class="sub">Stok tidak berubah bila usulan ditolak. Diajukan oleh ' + esc(p.Petugas || '-') + ' · ' + esc(p.Keterangan || 'tanpa keterangan') + '.</p>' +
       '<label class="field"><span>Alasan penolakan (opsional)</span><input id="opTolakAlasan" class="inp" placeholder="cth: hitung ulang, angka tidak wajar"></label>',
@@ -1407,7 +1415,7 @@ function muatRiwayatOpname() {
     OPNAME_RIWAYAT = rows || [];
     renderOpnameApproval();
     tb.innerHTML = OPNAME_RIWAYAT.length ? OPNAME_RIWAYAT.map(function (r) {
-      return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + esc(r.Kode_Obat) + '</td><td>' + esc(r.Kode_Batch) + '</td>' +
+      return '<tr><td>' + tglIndo(r.Tanggal) + '</td><td>' + esc(r.Kode_Obat) + '</td><td>' + esc(opnameBatchLabel(r.Kode_Batch)) + '</td>' +
         (owner ? '<td class="c num">' + (r.Stok_Sistem == null ? '—' : angka(r.Stok_Sistem)) + '</td>' : '') +
         '<td class="c num">' + angka(r.Stok_Fisik) + '</td>' +
         (owner ? '<td class="c num">' + opnameSelisihTeks(r.Selisih) + '</td>' : '') +
