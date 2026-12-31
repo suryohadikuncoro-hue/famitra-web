@@ -126,6 +126,7 @@ function lingkunganList(dataset) {
   vm.runInContext(SUMBER_POTONG, ctx);
   vm.runInContext(SUMBER_DAFTARIN, ctx);
   vm.runInContext(SUMBER_HELPER, ctx);
+  vm.runInContext(blokKode(api, 'async function semuaMasterBarangKode('), ctx);
   vm.runInContext('async function aksi(name, data, s) {\n' + blokKode(api, 'if (name === "opname.list") {') + '\n}', ctx);
   return { ctx, panggilan };
 }

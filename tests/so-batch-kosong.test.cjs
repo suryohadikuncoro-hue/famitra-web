@@ -231,7 +231,7 @@ test('muatOpnameKerja tidak membuang baris ber-kode batch kosong; tampil "Tanpa 
 });
 
 test('layar SO memakai label batch di input, riwayat, persetujuan, dan popup', () => {
-  for (const nama of ['opnameInput', 'renderOpnameRows', 'simpanHasilOpname', 'renderOpnameApproval', 'setujuiOpname', 'tolakOpname', 'muatRiwayatOpname']) {
+  for (const nama of ['opnameInput', 'renderOpnameRows', 'simpanHasilOpname', 'renderOpnameApproval', 'setujuiOpname', 'tolakOpname', 'tampilkanRiwayatOpname']) {
     assert.match(sumberFungsi(nama), /opnameBatchLabel\(/, nama + ' memakai opnameBatchLabel');
   }
 });
