@@ -98,7 +98,7 @@ function buatLingkungan() {
     OPNAME_PAGE: 0, OPNAME_LIMIT: 50, OPNAME_REQ: 0, OPNAME_RIWAYAT: [],
     setTimeout, clearTimeout, Number, Math, String, Object, Promise, isFinite
   });
-  for (const nama of ['opnameKey', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'opnameJumlahTerhitung', 'opnameBarisCocokFilter', 'opnameInfoTotal', 'gambarProgresOpname', 'opnameVisibleRows', 'opnameBadge', 'opnameInput', 'renderOpnameKpi', 'renderOpnameRows', 'gambarPagerOpname', 'opnameSimpanDraft', 'muatOpnameKerja']) {
+  for (const nama of ['opnameKey', 'opnameBatchLabel', 'opnameIsCounted', 'opnameIsValid', 'opnameDraftRows', 'opnameJumlahTerhitung', 'opnameBarisCocokFilter', 'opnameInfoTotal', 'gambarProgresOpname', 'opnameVisibleRows', 'opnameBadge', 'opnameInput', 'renderOpnameKpi', 'renderOpnameRows', 'gambarPagerOpname', 'opnameSimpanDraft', 'muatOpnameKerja']) {
     vm.runInContext(sumberFungsi(nama), ctx);
   }
   return { ctx, dom, body, simpanan };

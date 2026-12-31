@@ -82,7 +82,7 @@ function konteksPopup(opsi) {
     },
     Number, Math, String, Object, isFinite
   });
-  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'setujuiOpname', 'tolakOpname']) {
+  for (const nama of ['opnameSelisihTeks', 'opnameSelisihBadge', 'opnameInfoPersetujuan', 'opnameBatchLabel', 'setujuiOpname', 'tolakOpname']) {
     vm.runInContext(sumberFungsi(nama), context);
   }
   return { context, state };
@@ -148,6 +148,7 @@ test('kartu persetujuan Owner: menampilkan stok sistem, stok fisik, dan selisih 
     tglIndo: (s) => String(s || '—')
   });
   vm.runInContext(sumberFungsi('opnameSelisihTeks'), ctx);
+  vm.runInContext(sumberFungsi('opnameBatchLabel'), ctx);
   vm.runInContext(sumberFungsi('renderOpnameApproval'), ctx);
   ctx.renderOpnameApproval();
   assert.equal(dom.opApprovalCard.hidden, false);
@@ -170,6 +171,7 @@ test('kartu persetujuan Owner tetap tampil dengan pesan kosong bila tidak ada us
     tglIndo: (s) => String(s || '—')
   });
   vm.runInContext(sumberFungsi('opnameSelisihTeks'), ctx);
+  vm.runInContext(sumberFungsi('opnameBatchLabel'), ctx);
   vm.runInContext(sumberFungsi('renderOpnameApproval'), ctx);
   ctx.renderOpnameApproval();
   assert.equal(dom.opApprovalCard.hidden, false, 'kartu tetap tampil untuk Owner meski kosong');
