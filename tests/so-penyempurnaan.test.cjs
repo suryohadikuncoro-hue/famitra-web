@@ -4,7 +4,8 @@
 //   SO Owner (termasuk stok.ubah) tetap langsung diterapkan.
 // - Kandidat SO: semua batch barang aktif, termasuk yang kode batch-nya kosong; total_semua untuk KPI.
 // - Draft SO tersimpan di localStorage; simpan gagal bisa diulang tanpa duplikat.
-// - stok.list tidak mengirim Stok_Real untuk non-Owner (Apoteker buta di Stok & Batch).
+// - SO selesai 31 Des 2026: stok.list kembali mengirim Stok_Real untuk semua
+//   role (Apoteker tidak lagi buta di Stok & Batch); hak edit stok tetap Owner.
 // Tanpa kredensial, database, browser, atau jaringan.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -127,16 +128,17 @@ test('opname.list mengirim Status & keputusan; stok sistem/selisih hanya untuk O
   assert.match(h, /order=tanggal\.desc,diajukan_at\.desc,id\.desc/);
 });
 
-test('stok.list: Stok_Real hanya untuk Owner; parameter berbasis stok diabaikan untuk non-Owner', () => {
+test('stok.list: Stok_Real dikirim untuk semua role; parameter berbasis stok dipakai apa adanya', () => {
   const h = potongApi('if (name === "stok.list")', 'if (name === "stok.simpanBatch")');
-  assert.match(h, /const bolehLihatStok = s\.role === "Owner";/);
-  assert.match(h, /const kritis = bolehLihatStok && !!data\.kritis;/);
-  assert.match(h, /const status = bolehLihatStok && \["semua", "tersedia", "habis"\]\.includes\(data\.status\) \? data\.status : "semua";/);
-  assert.match(h, /const sembunyikanKosong = bolehLihatStok && data\.sembunyikan_kosong === true;/);
-  assert.match(h, /const tanpaStok = \(rows\) => bolehLihatStok \? rows : \(rows \|\| \[\]\)\.map\(\(r\) => \{ const salin = \{ \.\.\.r \}; delete salin\.Stok_Real; return salin; \}\);/);
-  assert.equal((h.match(/tanpaStok\(/g) || []).length, 2, 'tanpaStok dipakai di kedua jalur rowsDenganSupplier');
-  assert.match(h, /return tanpaStok\(stokSupplierDariRiwayat\(rows \|\| \[\], \[\], \[\]\)\)/);
-  assert.match(h, /return tanpaStok\(stokSupplierDariRiwayat\(rows \|\| \[\], detailCocok, invoiceRows\)\)/);
+  assert.doesNotMatch(h, /bolehLihatStok|tanpaStok/, 'tidak ada lagi penyembunyian stok per role');
+  assert.match(h, /const kritis = !!data\.kritis;/);
+  assert.match(h, /const sort = \["nama", "stok_asc", "stok_desc", "expired_asc", "terbaru", "margin_asc"\]\.includes\(data\.sort\) \? data\.sort : "nama";/);
+  assert.match(h, /const status = \["semua", "tersedia", "habis"\]\.includes\(data\.status\) \? data\.status : "semua";/);
+  assert.match(h, /const sembunyikanKosong = data\.sembunyikan_kosong === true;/);
+  assert.match(h, /if \(!punyaBatch\.length\) return stokSupplierDariRiwayat\(rows \|\| \[\], \[\], \[\]\);/);
+  assert.match(h, /return stokSupplierDariRiwayat\(rows \|\| \[\], detailCocok, invoiceRows\);/);
+  assert.match(h, /Stok_Real: b\.stok_real/, 'Stok_Real tetap dikirim di baris batch');
+  assert.match(h, /Stok_Real: 0, Harga_Modal_Batch: null/, 'barang tanpa batch tetap Stok_Real 0');
 });
 
 test('migrasi persetujuan SO menambah kolom status & keputusan dengan aman', () => {
@@ -352,7 +354,7 @@ test('Owner menolak usulan SO dengan alasan → pratinjau lalu opname.tolak', as
   assert.match(state.toast[0], /ditolak; stok tidak berubah/);
 });
 
-test('Stok & Batch: non-Owner tidak mengirim parameter stok dan tidak dirender kolom/urutan stok', () => {
+test('Stok & Batch: non-Owner mengirim parameter stok apa adanya dan melihat kolom stok', () => {
   const dom = {
     stBody: { innerHTML: '', onclick: null }, stPager: { innerHTML: '' }, stHint: { textContent: '' },
     stKritis: { checked: true }, stKosong: { checked: true }, stTinjau: { checked: false },
@@ -366,7 +368,7 @@ test('Stok & Batch: non-Owner tidak mengirim parameter stok dan tidak dirender k
     val: (id) => (id === 'stStatus' ? 'tersedia' : id === 'stUrut' ? 'stok_asc' : ''),
     api: (nama, data) => {
       dikirim = { nama, data };
-      const rows = [{ Nama_Obat: 'Ada batch', Kode_Obat: 'OB1', Kode_Batch: 'B1', Expired_Date: '2027-01-01', Harga_Modal_Batch: 1000, Margin_Umum: 30, Margin_Nakes: 30, Margin_Mutasi: 30 }];
+      const rows = [{ Nama_Obat: 'Ada batch', Kode_Obat: 'OB1', Kode_Batch: 'B1', Expired_Date: '2027-01-01', Stok_Real: 5, Harga_Modal_Batch: 1000, Margin_Umum: 30, Margin_Nakes: 30, Margin_Mutasi: 30 }];
       return { then: (cb) => { cb({ rows, total: 1, limit: 50, offset: 0, page_count: 1, has_more: false }); return { catch: () => {} }; } };
     },
     esc: (v) => String(v == null ? '' : v), angka: (v) => String(v), rupiah: (v) => String(v), tglIndo: (v) => String(v || ''),
@@ -378,9 +380,10 @@ test('Stok & Batch: non-Owner tidak mengirim parameter stok dan tidak dirender k
   vm.runInContext(js.match(/var STOK_TINJAU_TIPE = \[[\s\S]*?\];/)[0], ctx);
   ctx.muatStok(0);
   assert.equal(dikirim.nama, 'stok.list');
-  assert.equal(dikirim.data.kritis, false, 'kritis dipaksa false untuk non-Owner');
-  assert.equal(dikirim.data.status, 'semua', 'filter status stok dipaksa semua');
-  assert.equal(dikirim.data.sort, 'nama', 'urutan stok dipaksa nama');
-  assert.doesNotMatch(dom.stBody.innerHTML, /data-label="Stok"|5</);
-  assert.equal((dom.stBody.innerHTML.match(/<td/g) || []).length, 7);
+  assert.equal(dikirim.data.kritis, true, 'kritis diteruskan untuk non-Owner');
+  assert.equal(dikirim.data.status, 'tersedia', 'filter status stok diteruskan untuk non-Owner');
+  assert.equal(dikirim.data.sort, 'stok_asc', 'urutan stok diteruskan untuk non-Owner');
+  assert.match(dom.stBody.innerHTML, /<td data-label="Stok" class="c num">5<\/td>/, 'non-Owner melihat angka stok');
+  assert.equal((dom.stBody.innerHTML.match(/<td/g) || []).length, 8, 'baris 8 sel termasuk stok');
+  assert.doesNotMatch(dom.stBody.innerHTML, /data-batch=|data-produk-index=|>Ubah</, 'tombol edit batch tetap tidak dirender untuk non-Owner');
 });
