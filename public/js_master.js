@@ -13,8 +13,8 @@ VIEWS.barang = {
       // Di HP daftar tampil sebagai kartu (#bgKartu); tabel disembunyikan.
       '<div id="bgKartu" class="m-list hanya-hp"></div>' +
       '<div class="table-wrap bg-table-wrap hanya-desktop"><table class="bg-table" data-tk-off="1"><thead><tr>' +
-        // Kolom jumlah stok khusus Owner; Apoteker/Kasir tidak melihat jumlah stok.
-        '<th>Kode</th><th>Nama obat</th><th>Kategori</th>' + (bolehEditStok() ? '<th class="c">Stok</th>' : '') +
+        // SO sudah selesai: jumlah stok tampil untuk semua role; tombol Ubah stok (✎) tetap khusus Owner.
+        '<th>Kode</th><th>Nama obat</th><th>Kategori</th><th class="c">Stok</th>' +
         '<th class="r" title="Modal dari pembelian terakhir, sudah termasuk PPN dan sudah dikurangi diskon pembelian.">Modal terakhir</th><th class="r">Jual umum</th><th class="r">Jual nakes</th>' +
         '<th class="r">Apotek lain</th><th class="c">PPN</th><th></th>' +
       '</tr></thead><tbody id="bgBody"></tbody></table></div>' +
@@ -38,11 +38,9 @@ function muatBarang(hal) {
   if (hal) BARANG_HAL = hal;
   var tb = document.getElementById('bgBody');
   if (!tb) return;
-  // Jumlah stok dan tombol Ubah stok hanya untuk Owner.
-  var bolehStok = bolehEditStok();
-  tb.innerHTML = bolehStok
-    ? '<tr><td colspan="10" class="empty">Memuat…</td></tr>'
-    : '<tr><td colspan="9" class="empty">Memuat…</td></tr>';
+  // Jumlah stok tampil untuk semua role; tombol Ubah stok (✎) tetap khusus Owner.
+  var bolehUbahStok = bolehEditStok();
+  tb.innerHTML = '<tr><td colspan="10" class="empty">Memuat…</td></tr>';
   api('barang.list', { q: val('bgCari'), halaman: BARANG_HAL, per_halaman: 100 }).then(function (res) {
     // Halaman di luar jangkauan (mis. setelah pencarian) → kembali ke halaman terakhir.
     if (!res.rows.length && res.total > 0 && BARANG_HAL > res.jumlah_halaman) {
@@ -56,10 +54,10 @@ function muatBarang(hal) {
         var habis = b.stok <= 0, menipis = !habis && b.stok <= b.Stok_Min;
         var tint = b.Aktif === 'TIDAK' ? 'mati' : (habis ? 'bad' : (menipis ? 'warn' : 'ok'));
         var kelasStok = habis ? 'chip-bad' : (menipis ? 'chip-warn' : 'chip-ok');
-        var teksStok = (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + ' ✎';
-        var chipStok = bolehStok
+        var teksStok = (habis ? 'Habis' : angka(b.stok) + ' ' + esc(b.Satuan || 'pcs')) + (bolehUbahStok ? ' ✎' : '');
+        var chipStok = bolehUbahStok
           ? '<button type="button" class="chip ' + kelasStok + '" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">' + teksStok + '</button>'
-          : '';
+          : '<span class="chip ' + kelasStok + '">' + teksStok + '</span>';
         return '<div class="m-kartu' + (b.Aktif === 'TIDAK' ? ' nonaktif' : '') + '" role="button" tabindex="0" data-edit=\'' + esc(JSON.stringify(b)) + '\'>' +
           '<span class="m-av ' + tint + '">' + esc(String(b.Nama_Obat || '?').charAt(0).toUpperCase()) + '</span>' +
           '<div class="m-nm"><b>' + esc(b.Nama_Obat) + '</b><small>' + esc(b.Kode_Obat) + (b.Kategori ? ' · ' + esc(b.Kategori) : '') + '</small></div>' +
@@ -72,7 +70,7 @@ function muatBarang(hal) {
         if (ed) formBarang(JSON.parse(ed.dataset.edit));
       };
     }
-    if (!rows.length) { tb.innerHTML = tabelKosong('Belum ada barang. Tambahkan lewat tombol di atas.', bolehStok ? 10 : 9); return; }
+    if (!rows.length) { tb.innerHTML = tabelKosong('Belum ada barang. Tambahkan lewat tombol di atas.', 10); return; }
     tb.innerHTML = rows.map(function (b) {
       var stokKelas = b.stok <= b.Stok_Min ? 'chip-bad' : 'chip-ok';
       return '<tr' + (b.Aktif === 'TIDAK' ? ' style="opacity:.5"' : '') + '>' +
@@ -80,8 +78,8 @@ function muatBarang(hal) {
         '<td><strong>' + esc(b.Nama_Obat) + '</strong>' +
           (b.Barcode ? '<div class="cart-line-meta">' + esc(b.Barcode) + '</div>' : '') + '</td>' +
         '<td>' + esc(b.Kategori) + '</td>' +
-        (bolehStok ? '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span>' +
-          ' <button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button></td>' : '') +
+        '<td class="c" style="white-space:nowrap"><span class="chip ' + stokKelas + '">' + angka(b.stok) + '</span>' +
+          (bolehUbahStok ? ' <button class="btn btn-sm" data-stok=\'' + esc(JSON.stringify({ k: b.Kode_Obat, n: b.Nama_Obat })) + '\' title="Ubah stok" aria-label="Ubah stok ' + esc(b.Nama_Obat) + '">✎</button>' : '') + '</td>' +
         '<td class="r num">' + (b.Harga_Modal == null ? '—' : rupiah(b.Harga_Modal)) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Jual_Umum) + '</td>' +
         '<td class="r num">' + rupiah(b.Harga_Khusus) + '</td>' +
@@ -102,9 +100,7 @@ function muatBarang(hal) {
       if (hp) { var row = rows.find(function (x) { return x.Kode_Obat === hp.dataset.hapus; }); konfirmasiNonaktif(hp.dataset.hapus, row && row.Nama_Obat); }
     };
   }).catch(function (e) {
-    tb.innerHTML = bolehStok
-      ? '<tr><td colspan="10" class="empty">' + esc(e.message) + '</td></tr>'
-      : '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>';
+    tb.innerHTML = '<tr><td colspan="10" class="empty">' + esc(e.message) + '</td></tr>';
   });
 }
 
@@ -632,26 +628,25 @@ VIEWS.stok = {
   title: 'Stok & Batch',
   render: function (el) {
     var ambangBawaan = ambangTinjauBawaan();
-    // Kontrol berbasis stok hanya untuk Owner; Apoteker/Kasir buta stok di menu ini.
-    var bolehStok = bolehEditStok();
-    var gayaSembunyi = bolehStok ? '' : ' style="display:none"';
+    // SO sudah selesai: jumlah stok & kontrol berbasis stok tampil untuk semua role;
+    // tombol Tambah/Ubah batch tetap khusus Owner (bolehEditStok).
     el.innerHTML =
       '<div class="card"><div class="card-head">' +
         '<h3>Stok per batch</h3>' +
         '<select id="stCariJenis" class="inp" aria-label="Jenis pencarian stok"><option value="barang">Nama/kode barang</option><option value="batch">Kode batch</option></select>' +
         '<input id="stCari" class="inp st-filter-search" placeholder="Cari nama atau kode barang">' +
-        '<select id="stStatus" class="inp st-filter-select" aria-label="Filter status stok"' + gayaSembunyi + '>' +
+        '<select id="stStatus" class="inp st-filter-select" aria-label="Filter status stok">' +
           '<option value="semua">Semua status</option><option value="tersedia">Ada stok</option><option value="habis">Stok habis</option>' +
         '</select>' +
         '<select id="stUrut" class="inp st-filter-select" aria-label="Urutkan stok">' +
           '<option value="nama">Nama A–Z</option>' +
-          (bolehStok ? '<option value="stok_asc">Stok paling sedikit</option><option value="stok_desc">Stok paling banyak</option>' : '') +
+          '<option value="stok_asc">Stok paling sedikit</option><option value="stok_desc">Stok paling banyak</option>' +
           '<option value="expired_asc">Kedaluwarsa terdekat</option>' +
           '<option value="terbaru">Batch terbaru</option><option value="margin_asc">Margin terendah</option>' +
         '</select>' +
-        '<label class="chip st-filter-check" style="cursor:pointer' + (bolehStok ? '' : ';display:none') + '"><input id="stKritis" type="checkbox" style="margin-right:5px">' +
+        '<label class="chip st-filter-check" style="cursor:pointer"><input id="stKritis" type="checkbox" style="margin-right:5px">' +
           'Segera kedaluwarsa</label>' +
-        '<label class="chip st-filter-check" style="cursor:pointer' + (bolehStok ? '' : ';display:none') + '" title="Baris dengan stok 0 tidak ditampilkan"><input id="stKosong" type="checkbox" checked style="margin-right:5px">' +
+        '<label class="chip st-filter-check" style="cursor:pointer" title="Baris dengan stok 0 tidak ditampilkan"><input id="stKosong" type="checkbox" checked style="margin-right:5px">' +
           'Sembunyikan stok kosong</label>' +
         '<label class="chip st-filter-check" style="cursor:pointer" title="Tampilkan hanya baris yang margin salah satu tipenya di bawah ambang tipe itu; baris bermodal kosong tetap tampil"><input id="stTinjau" type="checkbox" style="margin-right:5px">' +
           'Perlu ditinjau</label>' +
@@ -667,8 +662,8 @@ VIEWS.stok = {
       '<div class="st-legend" aria-label="Keterangan margin"><span><i class="st-dot st-dot-ok"></i>Margin tersedia</span><span><i class="st-dot st-dot-bad"></i>Margin negatif</span><span><i class="st-dot st-dot-muted"></i>Belum tersedia</span></div>' +
       '<div class="table-wrap"><table data-tk="1" data-stok-table="1"><thead><tr>' +
         '<th>Obat</th><th>Kode batch / supplier</th><th>Kedaluwarsa</th><th>Sisa waktu</th>' +
-        // Kolom jumlah stok khusus Owner; Apoteker/Kasir tidak melihat jumlah stok.
-        (bolehEditStok() ? '<th class="c">Stok</th>' : '') +
+        // Jumlah stok tampil untuk semua role; tombol Tambah/Ubah batch tetap khusus Owner.
+        '<th class="c">Stok</th>' +
         '<th class="r" title="Biaya modal efektif untuk batch ini setelah PPN dan diskon">Modal efektif batch</th><th class="r" title="(Harga jual SKU − modal batch) ÷ harga jual SKU">Margin batch</th><th></th>' +
       '</tr></thead><tbody id="stBody"></tbody></table></div><div id="stPager" class="pager"></div></div>';
 
@@ -701,22 +696,18 @@ function muatStok(offset) {
   if (typeof offset === 'number') STOK_OFFSET = Math.max(0, offset);
   var tb = document.getElementById('stBody');
   if (!tb) return;
-  // Jumlah stok dan kontrol berbasis stok hanya untuk Owner.
-  var bolehStok = bolehEditStok();
-  var status = bolehStok ? (val('stStatus') || 'semua') : 'semua', sort = val('stUrut') || 'nama';
-  if (!bolehStok && (sort === 'stok_asc' || sort === 'stok_desc')) sort = 'nama';
+  // Jumlah stok dan kontrol berbasis stok tampil untuk semua role (SO selesai).
+  var status = val('stStatus') || 'semua', sort = val('stUrut') || 'nama';
   var hint = document.getElementById('stHint');
   if (hint) hint.textContent = document.getElementById('stTinjau').checked
     ? 'Baris ditampilkan bila margin salah satu tipe (Umum, Nakes, Apotek lain) di bawah ambang tipe itu; baris bermodal kosong tetap ditampilkan.'
-    : sort === 'nama' && status === 'semua' && !(bolehStok && document.getElementById('stKritis').checked)
+    : sort === 'nama' && status === 'semua' && !document.getElementById('stKritis').checked
       ? 'Semua barang master cabang ini ditampilkan; barang tanpa batch memiliki stok 0.'
       : 'Filter dan urutan diterapkan pada seluruh hasil batch, bukan hanya halaman yang terlihat.';
-  tb.innerHTML = bolehStok
-    ? '<tr><td colspan="9" class="empty">Memuat…</td></tr>'
-    : '<tr><td colspan="8" class="empty">Memuat…</td></tr>';
-  var permintaanStok = { q: val('stCari'), jenis: val('stCariJenis') || 'barang', kritis: bolehStok && document.getElementById('stKritis').checked, status: status, sort: sort, limit: STOK_LIMIT, offset: STOK_OFFSET };
+  tb.innerHTML = '<tr><td colspan="9" class="empty">Memuat…</td></tr>';
+  var permintaanStok = { q: val('stCari'), jenis: val('stCariJenis') || 'barang', kritis: document.getElementById('stKritis').checked, status: status, sort: sort, limit: STOK_LIMIT, offset: STOK_OFFSET };
   if (sort === 'margin_asc') {
-    permintaanStok.sembunyikan_kosong = bolehStok && document.getElementById('stKosong').checked;
+    permintaanStok.sembunyikan_kosong = document.getElementById('stKosong').checked;
     permintaanStok.perlu_ditinjau = document.getElementById('stTinjau').checked;
     permintaanStok.ambang_tinjau = ambangTinjauStok();
   }
@@ -727,7 +718,6 @@ function muatStok(offset) {
         muatStok(Math.floor((res.total - 1) / STOK_LIMIT) * STOK_LIMIT); return;
       }
       var sembunyikanKosong = document.getElementById('stKosong').checked;
-      if (!bolehStok) sembunyikanKosong = false;
       var tinjauAktif = document.getElementById('stTinjau').checked;
       var ambangTinjau = ambangTinjauStok();
       var tersembunyi = 0, tersembunyiTinjau = 0;
@@ -744,7 +734,7 @@ function muatStok(offset) {
           muatStok(Number(res.next_offset || STOK_OFFSET + STOK_LIMIT)); return;
         }
         gambarPagerStok(res, tersembunyi, true, tersembunyiTinjau, tinjauAktif);
-        tb.innerHTML = tabelKosong(pesanKosongStok(tersembunyi, tersembunyiTinjau), bolehStok ? 9 : 8);
+        tb.innerHTML = tabelKosong(pesanKosongStok(tersembunyi, tersembunyiTinjau), 9);
         return;
       }
       gambarPagerStok(res, tersembunyi, false, tersembunyiTinjau, tinjauAktif);
@@ -758,7 +748,7 @@ function muatStok(offset) {
             : '<strong class="st-batch-code">' + esc(s.Kode_Batch) + '</strong><div class="cart-line-meta">Supplier: ' + esc(s.Supplier || 'Supplier belum tercatat') + '</div>') + '</td>' +
           '<td data-label="Kedaluwarsa">' + (belumAdaBatch ? '—' : tglIndo(s.Expired_Date)) + '</td>' +
           '<td data-label="Sisa waktu">' + (belumAdaBatch ? '—' : chipExpired(s.sisa_hari, s.Expired_Date)) + '</td>' +
-          (bolehStok ? '<td data-label="Stok" class="c num">' + angka(s.Stok_Real || 0) + '</td>' : '') +
+          '<td data-label="Stok" class="c num">' + angka(s.Stok_Real || 0) + '</td>' +
           '<td data-label="Modal efektif" class="r num">' + (belumAdaBatch || s.Harga_Modal_Batch == null ? '—' : rupiah(s.Harga_Modal_Batch)) + '</td>' +
           '<td data-label="Margin batch" class="r num">' + marginStokCell(s) + tinjauStokBadge(s, tinjauAktif, ambangTinjau) + '</td>' +
           '<td class="c tk-aksi">' + (!bolehEditStok() ? '' : (belumAdaBatch
@@ -777,9 +767,7 @@ function muatStok(offset) {
         if (b) formBatch(JSON.parse(b.dataset.batch));
       };
     }).catch(function (e) {
-      tb.innerHTML = bolehStok
-        ? '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>'
-        : '<tr><td colspan="8" class="empty">' + esc(e.message) + '</td></tr>';
+      tb.innerHTML = '<tr><td colspan="9" class="empty">' + esc(e.message) + '</td></tr>';
     });
 }
 
@@ -875,7 +863,7 @@ function pesanKosongStok(tersembunyi, tersembunyiTinjau) {
 function gambarPagerStok(res, tersembunyi, semuaTersembunyi, tersembunyiTinjau, tinjauAktif) {
   var el = document.getElementById('stPager');
   if (!el) return;
-  var sembunyikanKosong = bolehEditStok() && document.getElementById('stKosong').checked;
+  var sembunyikanKosong = document.getElementById('stKosong').checked;
   var catatan = '';
   if (sembunyikanKosong && tersembunyi) {
     catatan = '<span class="sub">' + angka(tersembunyi) + ' baris berstok 0 disembunyikan.</span>';

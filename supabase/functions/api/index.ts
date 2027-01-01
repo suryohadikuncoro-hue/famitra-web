@@ -637,13 +637,13 @@ async function action(name, data, s) {
     if (tampilkanSemuaBatch && !exactKode) throw new Error("Permintaan semua batch harus menyertakan kode obat yang tepat.");
     const nLimit = Math.floor(Number(data.limit)), limit = Number.isFinite(nLimit) ? Math.max(1, Math.min(200, nLimit)) : 50;
     const nOffset = Math.floor(Number(data.offset)), offset = Number.isFinite(nOffset) ? Math.max(0, Math.min(1000000, nOffset)) : 0;
-    // Angka stok hanya untuk Owner. Role lain (Apoteker) tidak dikirimi Stok_Real
-    // dan parameter filter/urutan berbasis stok diabaikan.
-    const bolehLihatStok = s.role === "Owner";
-    const kritis = bolehLihatStok && !!data.kritis;
-    const urutan = ["nama", "stok_asc", "stok_desc", "expired_asc", "terbaru", "margin_asc"].includes(data.sort) ? data.sort : "nama";
-    const sort = bolehLihatStok || (urutan !== "stok_asc" && urutan !== "stok_desc") ? urutan : "nama";
-    const status = bolehLihatStok && ["semua", "tersedia", "habis"].includes(data.status) ? data.status : "semua";
+    // SO sudah selesai (31 Des 2026): angka stok dibuka kembali untuk semua role
+    // yang berhak atas Stok & Batch (Owner, Apoteker), termasuk filter/urutan
+    // berbasis stok. Hak edit stok tetap di PERM (stok.ubah & stok.simpanBatch
+    // hanya Owner).
+    const kritis = !!data.kritis;
+    const sort = ["nama", "stok_asc", "stok_desc", "expired_asc", "terbaru", "margin_asc"].includes(data.sort) ? data.sort : "nama";
+    const status = ["semua", "tersedia", "habis"].includes(data.status) ? data.status : "semua";
     const cutoffDate = (() => {
       const d = new Date(`${today()}T00:00:00Z`);
       d.setUTCDate(d.getUTCDate() + 90);
@@ -659,11 +659,9 @@ async function action(name, data, s) {
       return batches.length ? batches.map((b) => rowBatch(m, b)) : kritis ? [] : [rowTanpaBatch(m)];
     };
     const totalFrom = (r) => Number(String(r.headers.get("content-range") || "").split("/")[1]) || 0;
-    // Stok_Real dibuang dari hasil untuk role selain Owner (SO buta di Stok & Batch).
-    const tanpaStok = (rows) => bolehLihatStok ? rows : (rows || []).map((r) => { const salin = { ...r }; delete salin.Stok_Real; return salin; });
     const rowsDenganSupplier = async (rows) => {
       const punyaBatch = (rows || []).filter((r) => r && !r.Belum_Ada_Batch && r.Kode_Obat && r.Kode_Batch);
-      if (!punyaBatch.length) return tanpaStok(stokSupplierDariRiwayat(rows || [], [], []));
+      if (!punyaBatch.length) return stokSupplierDariRiwayat(rows || [], [], []);
       const keys = new Set(punyaBatch.map((r) => stokKunciBatchSupplier(r.Kode_Obat, r.Kode_Batch)));
       const kodeObat = [...new Set(punyaBatch.map((r) => String(r.Kode_Obat).trim()))];
       const kodeBatch = [...new Set(punyaBatch.map((r) => String(r.Kode_Batch).trim()))];
@@ -677,7 +675,7 @@ async function action(name, data, s) {
         invoiceRows.push(...await semua("trx_pembelian",
           `?cabang_id=eq.${cab}&status=eq.AKTIF&no_faktur=in.(${stokSupplierIn(bagian)})&select=no_faktur,supplier,status&order=no_faktur.asc`));
       }
-      return tanpaStok(stokSupplierDariRiwayat(rows || [], detailCocok, invoiceRows));
+      return stokSupplierDariRiwayat(rows || [], detailCocok, invoiceRows);
     };
     const pageInfo = async (rows, total, pageCount, unit) => ({
       rows: await rowsDenganSupplier(rows), total, limit, offset, page_count: pageCount,
@@ -705,7 +703,7 @@ async function action(name, data, s) {
     // Margin terendah dihitung dan diurutkan sebelum pagination supaya hasilnya global,
     // bukan hanya mengurutkan batch di halaman yang sedang terlihat.
     if (sort === "margin_asc") {
-      const sembunyikanKosong = bolehLihatStok && data.sembunyikan_kosong === true;
+      const sembunyikanKosong = data.sembunyikan_kosong === true;
       const perluDitinjau = data.perlu_ditinjau === true;
       if (status === "habis" && (sembunyikanKosong || kritis)) return pageInfo([], 0, 0, "hasil");
 

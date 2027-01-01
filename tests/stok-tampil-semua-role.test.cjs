@@ -1,8 +1,9 @@
-// Uji regresi: jumlah stok di Master Barang dan Stok & Batch hanya terlihat
-// oleh Owner. Apoteker dan Kasir tidak melihat kolom/angka stok (tombol edit
-// stok tetap khusus Owner seperti diuji di tests/edit-stok-owner.test.cjs).
+// Uji regresi: SO sudah selesai (31 Des 2026) — jumlah stok di Master Barang
+// dan Stok & Batch kembali tampil untuk semua role (Owner, Apoteker, Kasir).
+// Tombol edit stok (Ubah stok ✎, Tambah batch, Ubah batch) tetap khusus Owner
+// (lihat juga tests/edit-stok-owner.test.cjs).
 // Tanpa kredensial, database, browser, atau jaringan.
-// Run: node --test tests/sembunyi-stok-apoteker.test.cjs
+// Run: node --test tests/stok-tampil-semua-role.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,6 +14,7 @@ const root = path.resolve(__dirname, '..');
 const js = fs.readFileSync(path.join(root, 'public/js_master.js'), 'utf8');
 
 const ROLES_NON_OWNER = ['Apoteker', 'Kasir'];
+const SEMUA_ROLE = ['Owner', ...ROLES_NON_OWNER];
 
 /** Ambil source satu fungsi global dengan mencocokkan kurung kurawal penutupnya. */
 function sumberFungsi(nama, sumber = js) {
@@ -60,33 +62,26 @@ function renderLayar(role, ekspresiRender) {
   return dom.app.innerHTML;
 }
 
-test('header Master Barang: kolom Stok hanya dirender untuk Owner', () => {
-  const owner = renderLayar('Owner', 'VIEWS.barang.render(document.getElementById("app"))');
-  assert.match(owner, /<th class="c">Stok<\/th>/, 'Owner melihat kolom Stok');
-  for (const role of ROLES_NON_OWNER) {
+test('header Master Barang: kolom Stok tampil untuk semua role', () => {
+  for (const role of SEMUA_ROLE) {
     const html = renderLayar(role, 'VIEWS.barang.render(document.getElementById("app"))');
-    assert.doesNotMatch(html, /<th class="c">Stok<\/th>/, role + ' tidak melihat kolom Stok');
-    assert.match(html, /<th>Kode<\/th><th>Nama obat<\/th><th>Kategori<\/th>/, role + ' tetap melihat kolom lain');
+    assert.match(html, /<th>Kode<\/th><th>Nama obat<\/th><th>Kategori<\/th><th class="c">Stok<\/th>/, role + ' melihat kolom Stok');
   }
 });
 
-test('header Stok & Batch: kolom Stok hanya untuk Owner; kontrol berbasis stok disembunyikan dari non-Owner', () => {
-  const owner = renderLayar('Owner', 'VIEWS.stok.render(document.getElementById("app"))');
-  assert.match(owner, /<th class="c">Stok<\/th>/, 'Owner melihat kolom Stok');
-  assert.match(owner, /<option value="stok_asc">Stok paling sedikit<\/option>/, 'Owner melihat urutan stok');
-  assert.match(owner, /id="stStatus" class="inp st-filter-select" aria-label="Filter status stok">/, 'Owner: filter status stok tampil');
-  assert.match(owner, /<input id="stKosong" type="checkbox" checked/, 'Owner: centang Sembunyikan stok kosong tampil');
-  for (const role of ROLES_NON_OWNER) {
+test('header Stok & Batch: kolom Stok dan kontrol berbasis stok tampil untuk semua role; Tambah batch tetap Owner saja', () => {
+  for (const role of SEMUA_ROLE) {
     const html = renderLayar(role, 'VIEWS.stok.render(document.getElementById("app"))');
-    assert.doesNotMatch(html, /<th class="c">Stok<\/th>/, role + ' tidak melihat kolom Stok');
-    // Keputusan 24 Des: Apoteker/Kasir buta stok di Stok & Batch → kontrol
-    // berbasis stok disembunyikan (bukan dihapus dari DOM agar pengikatan aman).
-    assert.match(html, /id="stStatus" class="inp st-filter-select" aria-label="Filter status stok" style="display:none">/, role + ': filter status stok disembunyikan');
-    assert.doesNotMatch(html, /<option value="stok_asc">|<option value="stok_desc">/, role + ': opsi urutan stok tidak ada');
-    assert.match(html, /<option value="margin_asc">Margin terendah<\/option>/, role + ': urutan margin tetap ada');
-    assert.match(html, /style="cursor:pointer;display:none"><input id="stKritis"/, role + ': Segera kedaluwarsa disembunyikan');
-    assert.match(html, /style="cursor:pointer;display:none" title="Baris dengan stok 0 tidak ditampilkan"><input id="stKosong"/, role + ': Sembunyikan stok kosong disembunyikan');
+    assert.match(html, /<th class="c">Stok<\/th>/, role + ' melihat kolom Stok');
+    assert.match(html, /<option value="stok_asc">Stok paling sedikit<\/option>/, role + ' melihat urutan stok');
+    assert.match(html, /<option value="stok_desc">Stok paling banyak<\/option>/, role + ' melihat urutan stok terbanyak');
+    assert.match(html, /id="stStatus" class="inp st-filter-select" aria-label="Filter status stok">/, role + ': filter status stok tampil');
+    assert.match(html, /<input id="stKosong" type="checkbox" checked/, role + ': centang Sembunyikan stok kosong tampil');
+    assert.match(html, /<label class="chip st-filter-check" style="cursor:pointer"><input id="stKritis"/, role + ': Segera kedaluwarsa tampil');
+    assert.doesNotMatch(html, /display:none/, role + ': tidak ada kontrol stok yang disembunyikan');
     assert.match(html, /id="stTinjau"/, role + ': filter Perlu ditinjau tetap ada');
+    if (role === 'Owner') assert.match(html, /id="stTambah"/, 'Owner melihat tombol Tambah batch');
+    else assert.doesNotMatch(html, /id="stTambah"/, role + ' tidak melihat tombol Tambah batch');
   }
 });
 
@@ -119,19 +114,20 @@ function vmMuatBarang(role) {
   return dom;
 }
 
-test('Master Barang: angka stok di tabel dan kartu hanya tampil untuk Owner', () => {
+test('Master Barang: angka stok tampil untuk semua role; tombol Ubah stok (✎) tetap hanya Owner', () => {
   const owner = vmMuatBarang('Owner');
   assert.match(owner.bgBody.innerHTML, /<span class="chip chip-bad">5<\/span>/, 'Owner melihat angka stok di tabel');
-  assert.match(owner.bgKartu.innerHTML, /5 strip ✎/, 'Owner melihat angka stok di kartu');
+  assert.match(owner.bgBody.innerHTML, /data-stok=/, 'Owner melihat tombol Ubah stok di tabel');
+  assert.match(owner.bgKartu.innerHTML, /5 strip ✎/, 'Owner melihat angka stok + tombol di kartu');
   assert.equal((owner.bgBody.innerHTML.match(/<td/g) || []).length, 10, 'baris Owner punya 10 sel');
 
   for (const role of ROLES_NON_OWNER) {
     const non = vmMuatBarang(role);
-    assert.ok(non.bgBody.innerHTML.includes('Paracetamol'), role + ' tetap melihat daftar barang');
-    assert.ok(non.bgBody.innerHTML.includes('10000'), role + ' tetap melihat harga');
-    assert.doesNotMatch(non.bgBody.innerHTML, /chip-(ok|bad|warn)">5</, role + ' tidak melihat angka stok di tabel');
-    assert.equal((non.bgBody.innerHTML.match(/<td/g) || []).length, 9, role + ': baris tanpa sel stok (9 sel)');
-    assert.doesNotMatch(non.bgKartu.innerHTML, /class="chip|Habis|✎/, role + ' tidak melihat chip stok di kartu');
+    assert.match(non.bgBody.innerHTML, /<span class="chip chip-bad">5<\/span>/, role + ' melihat angka stok di tabel');
+    assert.equal((non.bgBody.innerHTML.match(/<td/g) || []).length, 10, role + ': baris tetap 10 sel (termasuk sel stok)');
+    assert.doesNotMatch(non.bgBody.innerHTML, /data-stok=|✎/, role + ' tidak melihat tombol Ubah stok di tabel');
+    assert.match(non.bgKartu.innerHTML, /class="chip chip-warn">5 strip<\/span>/, role + ' melihat angka stok di kartu');
+    assert.doesNotMatch(non.bgKartu.innerHTML, /data-stok=|✎/, role + ' tidak melihat tombol Ubah stok di kartu');
     assert.match(non.bgKartu.innerHTML, /Paracetamol/, role + ' tetap melihat kartu barang');
     assert.match(non.bgKartu.innerHTML, /10000/, role + ' tetap melihat harga di kartu');
   }
@@ -176,7 +172,7 @@ function vmMuatStok(role) {
   return dom.stBody.innerHTML;
 }
 
-test('Stok & Batch: sel angka stok hanya dirender untuk Owner', () => {
+test('Stok & Batch: sel angka stok dirender untuk semua role; tombol edit batch tetap Owner saja', () => {
   const barisDi = function (html) {
     const i = html.indexOf('Ada batch');
     const awal = html.lastIndexOf('<tr>', i);
@@ -185,15 +181,16 @@ test('Stok & Batch: sel angka stok hanya dirender untuk Owner', () => {
   const owner = vmMuatStok('Owner');
   assert.match(owner, /<td data-label="Stok" class="c num">5<\/td>/, 'Owner melihat sel stok');
   assert.equal((barisDi(owner).match(/<td/g) || []).length, 8, 'baris Owner punya 8 sel');
+  assert.match(barisDi(owner), /data-batch=/, 'Owner melihat tombol Ubah batch');
 
   for (const role of ROLES_NON_OWNER) {
     const html = vmMuatStok(role);
     assert.ok(html.includes('Ada batch'), role + ' tetap melihat daftar batch');
-    assert.doesNotMatch(html, /data-label="Stok"/, role + ' tidak melihat sel stok');
+    assert.match(html, /<td data-label="Stok" class="c num">5<\/td>/, role + ' melihat sel stok');
     const baris = barisDi(html);
-    assert.equal((baris.match(/<td/g) || []).length, 7, role + ': baris tanpa sel stok (7 sel)');
-    assert.doesNotMatch(baris, />5</, role + ' tidak melihat angka stok');
+    assert.equal((baris.match(/<td/g) || []).length, 8, role + ': baris 8 sel (termasuk sel stok)');
     assert.match(baris, /data-label="Modal efektif"/, role + ' tetap melihat modal efektif');
     assert.match(baris, /data-label="Margin batch"/, role + ' tetap melihat margin batch');
+    assert.doesNotMatch(baris, /data-batch=|data-produk-index=|>Ubah</, role + ' tidak melihat tombol edit batch');
   }
 });
